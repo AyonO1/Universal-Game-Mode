@@ -6,13 +6,15 @@
             pauses a few background services. What it changed is saved first.
   Restore : puts back the power plan and the services that Start changed.
   Status  : shows whether Game Mode is on. Changes nothing.
+  SetupRawAccel : optional, for people who already use Raw Accel. Asks for mouse DPI and
+            in-game sensitivity and makes a separate gaming profile from them.
   It does not touch games, anti-cheat, drivers, Windows Defender or the registry.
 .EXAMPLE
   .\GameMode.ps1 -Action Start -DryRun
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('Start','Restore','Status','PauseServices','ResumeServices')][string]$Action = 'Start',
+  [ValidateSet('Start','Restore','Status','SetupRawAccel','PauseServices','ResumeServices')][string]$Action = 'Start',
   [string]$ConfigFile = '',   # default: config.json next to this script
   [string]$StateFile  = '',   # default: %LOCALAPPDATA%\UniversalGameMode\state.json
   [string]$Services   = '',   # internal: used by the elevated copy of this script
@@ -72,6 +74,131 @@ function Get-PowerPlan {
   if ((powercfg /getactivescheme | Out-String) -match '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') { $Matches[0].ToLower() }
 }
 
+# ---------- Raw Accel (optional) ----------
+$RawAccelSetupFile   = Join-Path (Split-Path -Parent $StateFile) 'rawaccel-setup.json'
+$RawAccelProfileFile = Join-Path (Split-Path -Parent $StateFile) 'rawaccel-profile.json'
+$script:rawAccelFolder = ''   # set while the gaming profile is active, so Restore can undo it
+
+function Test-RawAccelDriver { [bool](Get-Service -Name rawaccel -ErrorAction SilentlyContinue) }
+
+function Read-RawAccelSetup {
+  if (-not (Test-Path -LiteralPath $RawAccelSetupFile)) { return $null }
+  try { Get-Content -LiteralPath $RawAccelSetupFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+}
+
+function Save-RawAccelSetup([hashtable]$Data) {
+  $folder = Split-Path -Parent $RawAccelSetupFile
+  if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null }
+  [pscustomobject]$Data | ConvertTo-Json | Set-Content -LiteralPath $RawAccelSetupFile -Encoding UTF8 -ErrorAction Stop
+}
+
+# Raw Accel's own writer.exe loads a settings file into the driver.
+function Invoke-RawAccel([string]$Folder, [string]$File) {
+  try {
+    $writer = Start-Process -FilePath (Join-Path $Folder 'writer.exe') -ArgumentList "`"$File`"" -WorkingDirectory $Folder -PassThru -ErrorAction Stop
+    $null = $writer.Handle
+    if (-not $writer.WaitForExit(20000)) { $writer.Kill(); return $false }
+    return ($writer.ExitCode -eq 0)
+  } catch { Say "  $($_.Exception.Message)" Yellow; return $false }
+}
+
+function Read-Number([string]$Prompt, [double]$Min, [double]$Max, [double]$Default = 0) {
+  for ($try = 0; $try -lt 5; $try++) {
+    $text = "$(Read-Host $Prompt)".Trim().Replace(',', '.'); $n = 0.0
+    if (-not $text -and $Default) { return $Default }
+    if ([double]::TryParse($text, 'Float', [Globalization.CultureInfo]::InvariantCulture, [ref]$n) -and $n -ge $Min -and $n -le $Max) { return $n }
+    Say "  Please type a number from $Min to $Max." Yellow
+  }
+  throw 'No valid answer was given.'
+}
+
+# Starting point, not a perfect answer: fast players get slower small aim, slow players keep theirs.
+function Get-RawAccelMultiplier([double]$Cm) { if ($Cm -lt 25) { 0.70 } elseif ($Cm -le 45) { 0.85 } else { 1.00 } }
+
+function New-RawAccelProfile($Settings, [double]$Dpi, [double]$Multiplier) {
+  # Raw Accel measures speed in counts/ms, which grows with DPI. Scaling keeps the same feel in the hand.
+  $scale = $Dpi / 1600
+  $rap = @($Settings.profiles)[0]
+  $rap.'Output DPI' = [math]::Round(1000 * $Multiplier, 1)
+  foreach ($part in 'Whole or horizontal accel parameters', 'Vertical accel parameters') {
+    $a = $rap.$part
+    $a.mode = 'natural'; $a.'Gain / Velocity' = $true
+    $a.inputOffset = [math]::Round(2.0 * $scale, 3); $a.decayRate = [math]::Round(0.05 / $scale, 5); $a.limit = 1.5
+  }
+  $Settings.defaultDeviceConfig.'DPI (normalizes input speed unit: counts/ms -> in/s)' = 0
+  $Settings
+}
+
+function Invoke-RawAccelSetup {
+  if (-not (Test-RawAccelDriver)) {
+    Say 'Raw Accel is not installed on this PC, and Game Mode works fine without it.' Yellow
+    Say 'If you want it, get it only from https://github.com/RawAccelOfficial/rawaccel/releases'
+    Say 'Run its installer.exe, restart the PC, open rawaccel.exe once, then run this setup again.'
+    return
+  }
+  $old = Read-RawAccelSetup
+  $folder = ''
+  $process = Get-Process -Name rawaccel -ErrorAction SilentlyContinue | Where-Object Path | Select-Object -First 1
+  if ($old -and $old.folder -and (Test-Path -LiteralPath (Join-Path $old.folder 'writer.exe'))) { $folder = $old.folder }
+  elseif ($process) { $folder = Split-Path -Parent $process.Path }
+  if (-not $folder) {
+    $text = "$(Read-Host 'Drag rawaccel.exe into this window and press Enter')".Trim().Trim('&').Trim().Trim('"', "'")
+    if (-not $text) { throw 'No folder was given.' }
+    $folder = if (Test-Path -LiteralPath $text -PathType Leaf) { Split-Path -Parent $text } else { $text }
+  }
+  $folder = [IO.Path]::GetFullPath($folder)
+  $settingsFile = Join-Path $folder 'settings.json'
+  if (-not (Test-Path -LiteralPath (Join-Path $folder 'writer.exe'))) { throw "writer.exe was not found in $folder" }
+  if (-not (Test-Path -LiteralPath $settingsFile)) { throw 'settings.json was not found. Open rawaccel.exe once and click Apply, then try again.' }
+  Say "Raw Accel folder: $folder"
+  $settings = Get-Content -LiteralPath $settingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+
+  $rap = @($settings.profiles)[0]
+  $known = $rap -and $rap.PSObject.Properties['Output DPI'] -and $rap.PSObject.Properties['Whole or horizontal accel parameters'] -and
+    $rap.PSObject.Properties['Vertical accel parameters'] -and $settings.defaultDeviceConfig
+  if (-not $known) { throw 'This Raw Accel version is not supported. Please use version 1.7 or newer.' }
+  $special = @($settings.profiles).Count -gt 1 -or @($settings.devices | Where-Object { $_ }).Count -gt 0
+  $custom  = $rap.'Whole or horizontal accel parameters'.mode -ne 'noaccel' -or $rap.'Output DPI' -ne 1000
+
+  $choice = 2
+  if ($special) { Say 'You use several Raw Accel profiles or devices, so your own settings will be used unchanged.' Yellow; $choice = 1 }
+  elseif ($custom) {
+    Say ''; Say 'You already have your own Raw Accel settings.'
+    Say '  1 = keep using them (recommended if your aim feels good)'
+    Say '  2 = make a new gaming profile from your DPI and sensitivity'
+    $choice = Read-Number 'Choose 1 or 2' 1 2
+  }
+  if ($choice -lt 2) {
+    Save-RawAccelSetup @{ enabled = $true; mode = 'existing'; folder = $folder }
+    Say 'Saved. Game Mode will apply your own Raw Accel settings.' Green
+    return
+  }
+
+  Say ''
+  $dpi = Read-Number 'Your mouse DPI (for example 800)' 100 32000
+  Say '  1 = Valorant   2 = CS2 or Apex Legends   3 = Overwatch 2   4 = another game'
+  $game = [int][math]::Floor((Read-Number 'Which game is your sensitivity from?' 1 4))
+  if ($game -eq 4) { $sens = 0; $cm = Read-Number 'How many cm do you move the mouse for a full 360 turn? (press Enter if unsure)' 3 300 35 }
+  else {
+    $sens = Read-Number 'Your in-game sensitivity (for example 0.4)' 0.001 100
+    $yaw = @(0, 0.07, 0.022, 0.0066)[$game]   # degrees turned per mouse count at sensitivity 1
+    $cm = 360 / ($yaw * $sens * $dpi) * 2.54
+  }
+  $multiplier = Get-RawAccelMultiplier $cm
+  Say ''
+  Say ('Your 360 turn: about {0:N1} cm' -f $cm) Cyan
+  Say ('Suggested sens multiplier: {0:N2}' -f $multiplier) Cyan
+  Say ('  Small, slow aim : {0:N0}% of your speed now' -f (100 * $multiplier))
+  Say ('  Fast flicks     : up to {0:N0}% of your speed now' -f (150 * $multiplier))
+  $multiplier = Read-Number 'Press Enter to accept, or type another multiplier (0.3 to 1.5)' 0.3 1.5 $multiplier
+
+  $new = New-RawAccelProfile $settings $dpi $multiplier
+  Save-RawAccelSetup @{ enabled = $true; mode = 'profile'; folder = $folder; dpi = $dpi; sensitivity = $sens; cmPer360 = [math]::Round($cm, 1); multiplier = $multiplier }
+  $new | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $RawAccelProfileFile -Encoding UTF8 -ErrorAction Stop
+  Say 'Saved. Start will apply it, and Restore will bring your normal settings back.' Green
+  Say 'Do not change your DPI or in-game sensitivity. This is a starting point, so run setup again to adjust it.'
+}
+
 function Read-State {
   if (-not (Test-Path -LiteralPath $StateFile)) { return $null }
   Get-Content -LiteralPath $StateFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -80,7 +207,7 @@ function Read-State {
 function Save-State([string]$Plan, [string[]]$Paused, [string]$StartedAt) {
   $folder = Split-Path -Parent $StateFile
   if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null }
-  [pscustomobject]@{ startedAt = $StartedAt; previousPowerPlan = $Plan; pausedServices = @($Paused | Where-Object { $_ }) } |
+  [pscustomobject]@{ startedAt = $StartedAt; previousPowerPlan = $Plan; pausedServices = @($Paused | Where-Object { $_ }); rawAccelFolder = $script:rawAccelFolder } |
     ConvertTo-Json | Set-Content -LiteralPath $StateFile -Encoding UTF8 -ErrorAction Stop
 }
 
@@ -114,12 +241,18 @@ catch { Say "The saved state file cannot be read: $StateFile" Red; Say 'Check it
 Say ''
 Say '=========== UNIVERSAL GAME MODE ===========' Cyan
 
+# ==================== RAW ACCEL SETUP ====================
+if ($Action -eq 'SetupRawAccel') {
+  try { Invoke-RawAccelSetup; exit 0 } catch { Say "Setup stopped: $($_.Exception.Message)" Red; Say 'Nothing was changed.'; exit 1 }
+}
+
 # ==================== STATUS ====================
 if ($Action -eq 'Status') {
   if ($state) {
     Say "Game Mode is ON since $($state.startedAt)" Green
     if ($state.previousPowerPlan) { Say "  Power plan to restore: $($state.previousPowerPlan)" }
     if (@($state.pausedServices).Count) { Say "  Services to restore: $(@($state.pausedServices) -join ', ')" }
+    if ($state.rawAccelFolder) { Say '  Raw Accel: gaming profile is active' }
   } else { Say 'Game Mode is OFF' }
   exit 0
 }
@@ -156,8 +289,14 @@ if ($Action -eq 'Restore') {
     }
   }
 
+  if ($state.rawAccelFolder) {
+    if ($DryRun) { Say 'Would restore your normal Raw Accel settings.' Yellow }
+    elseif (Invoke-RawAccel $state.rawAccelFolder (Join-Path $state.rawAccelFolder 'settings.json')) { Say 'Raw Accel: your normal settings are back' Green }
+    else { $script:rawAccelFolder = $state.rawAccelFolder; Say 'Raw Accel: could not be restored. Open rawaccel.exe and click Apply.' Red }
+  }
+
   if ($DryRun) { Say 'Dry run: nothing was changed.' Yellow; exit 0 }
-  if ($planLeft -or $servicesLeft.Count) {
+  if ($planLeft -or $servicesLeft.Count -or $script:rawAccelFolder) {
     Save-State $planLeft $servicesLeft $state.startedAt
     Say 'Not everything was restored. Run Restore again, or restart the PC to bring services back.' Yellow
     exit 1
@@ -179,8 +318,18 @@ $startedAt = if ($state) { $state.startedAt } else { Get-Date -Format 'yyyy-MM-d
 $oldPlan   = if ($state) { [string]$state.previousPowerPlan } else { '' }
 [string[]]$paused = @($state.pausedServices | Where-Object { $_ })   # typed, so += always adds an item
 
+if ($state -and $state.rawAccelFolder) { $script:rawAccelFolder = $state.rawAccelFolder }
+
+# First use on a PC that has Raw Accel: offer the setup once.
+if (-not $DryRun -and -not $Yes -and (Test-RawAccelDriver) -and -not (Test-Path -LiteralPath $RawAccelSetupFile)) {
+  Say ''
+  if ((Read-Host 'Raw Accel was found. Set it up for Game Mode now? (Y/N)') -match '^\s*y') {
+    try { Invoke-RawAccelSetup } catch { Say "Raw Accel setup stopped: $($_.Exception.Message)" Yellow }
+  } else { Save-RawAccelSetup @{ enabled = $false }; Say 'Skipped. Run RawAccel-Setup.cmd if you change your mind.' }
+}
+
 # ---------- 1. apps ----------
-Say ''; Say '[1/3] Background apps' Cyan
+Say ''; Say '[1/4] Background apps' Cyan
 $protected = @(Get-AncestorName) + @('explorer','dwm','csrss','smss','wininit','winlogon','services','fontdrvhost','sihost','MsMpEng','lsass','svchost','System','audiodg','vgc','vgtray')
 $found = @()
 foreach ($app in @($config.apps)) {
@@ -213,7 +362,7 @@ else {
 }
 
 # ---------- 2. power plan ----------
-Say ''; Say '[2/3] Power plan' Cyan
+Say ''; Say '[2/4] Power plan' Cyan
 $current = Get-PowerPlan
 $onBattery = @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Where-Object { $_.BatteryStatus -eq 1 }).Count -gt 0
 if ($config.highPerformancePlan -ne $true) { Say '  Turned off in config.json.' }
@@ -229,7 +378,7 @@ else {
 }
 
 # ---------- 3. services ----------
-Say ''; Say '[3/3] Background services' Cyan
+Say ''; Say '[3/4] Background services' Cyan
 $wanted = @($config.pauseServices | Where-Object { $_ -and $UpdateServices -notcontains $_ })
 foreach ($s in $wanted) { if (-not $AllowedServices.Contains($s)) { Say "  $s is not on the allowed list, so it was ignored." Yellow } }
 if ($config.pauseWindowsUpdate -eq $true) {
@@ -249,8 +398,27 @@ else {
     else { $paused += $s; Say "  Paused: $($AllowedServices[$s])" Green }
   }
   $paused = @($paused | Select-Object -Unique)
-  if ($oldPlan -or $paused.Count) { Save-State $oldPlan $paused $startedAt }
+  if ($oldPlan -or $paused.Count -or $script:rawAccelFolder) { Save-State $oldPlan $paused $startedAt }
   elseif (Test-Path -LiteralPath $StateFile) { Remove-Item -LiteralPath $StateFile }
+}
+
+# ---------- 4. Raw Accel (optional) ----------
+Say ''; Say '[4/4] Raw Accel' Cyan
+$rawSetup = Read-RawAccelSetup
+if (-not $rawSetup -or $rawSetup.enabled -ne $true) { Say '  Not set up. This step is optional.' }
+elseif (-not (Test-RawAccelDriver)) { Say '  Skipped: the Raw Accel driver is not installed.' Yellow }
+elseif ($rawSetup.mode -eq 'existing') {
+  if ($DryRun) { Say '  Would apply your own Raw Accel settings.' Yellow }
+  elseif (Invoke-RawAccel $rawSetup.folder (Join-Path $rawSetup.folder 'settings.json')) { Say '  Your own settings were applied.' Green }
+  else { Say '  Your settings could not be applied. Open rawaccel.exe and click Apply.' Yellow }
+}
+elseif (-not (Test-Path -LiteralPath $RawAccelProfileFile)) { Say '  Skipped: run RawAccel-Setup.cmd again.' Yellow }
+elseif ($DryRun) { Say "  Would apply your gaming profile (DPI $($rawSetup.dpi), multiplier $($rawSetup.multiplier))." Yellow }
+else {
+  $script:rawAccelFolder = $rawSetup.folder
+  Save-State $oldPlan $paused $startedAt
+  if (Invoke-RawAccel $rawSetup.folder $RawAccelProfileFile) { Say "  Gaming profile applied (DPI $($rawSetup.dpi), multiplier $($rawSetup.multiplier))." Green }
+  else { Say '  The profile could not be applied. Restore will load your normal settings.' Yellow }
 }
 
 Say ''
