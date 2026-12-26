@@ -4,7 +4,7 @@ A small "before gaming" script for Windows 10 and 11. It closes background apps,
 
 It is plain PowerShell, with nothing to install and nothing running in the background.
 
-> **v0.9.1 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
+> **v0.9.2 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
 
 ## How to use
 
@@ -72,9 +72,11 @@ It works out how far you move the mouse for a full 360 turn and suggests a profi
 
 | 360 turn | Sens multiplier | Small, slow aim | Fast flicks |
 |---|---|---|---|
-| Under 25 cm (fast) | 0.70 | 30% slower than now | Up to 5% faster |
-| 25 to 45 cm | 0.85 | 15% slower than now | Up to 28% faster |
-| Over 45 cm (slow) | 1.00 | Same as now | Up to 50% faster |
+| Under 25 cm (fast) | 0.70 | 30% slower | Up to 5% faster |
+| 25 to 45 cm | 0.85 | 15% slower | Up to 28% faster |
+| Over 45 cm (slow) | 1.00 | Same | Up to 50% faster |
+
+These speeds are compared with not using Raw Accel.
 
 The curve is Natural with Gain on and a limit of 1.5. The offset and decay rate are scaled to your DPI. You can type your own multiplier instead.
 

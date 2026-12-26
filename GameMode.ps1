@@ -188,8 +188,8 @@ function Invoke-RawAccelSetup {
   Say ''
   Say ('Your 360 turn: about {0:N1} cm' -f $cm) Cyan
   Say ('Suggested sens multiplier: {0:N2}' -f $multiplier) Cyan
-  Say ('  Small, slow aim : {0:N0}% of your speed now' -f (100 * $multiplier))
-  Say ('  Fast flicks     : up to {0:N0}% of your speed now' -f (150 * $multiplier))
+  Say ('  Small, slow aim : {0:N0}% of your speed without Raw Accel' -f (100 * $multiplier))
+  Say ('  Fast flicks     : up to {0:N0}% of your speed without Raw Accel' -f (150 * $multiplier))
   $multiplier = Read-Number 'Press Enter to accept, or type another multiplier (0.3 to 1.5)' 0.3 1.5 $multiplier
 
   $new = New-RawAccelProfile $settings $dpi $multiplier
@@ -264,6 +264,7 @@ if ($Action -eq 'Restore') {
 
   if ($state.previousPowerPlan) {
     if ((Get-PowerPlan) -ne $HighPerformance) { Say 'Power plan: you changed it since, so it was left alone.' }
+    elseif ((powercfg /list | Out-String) -notmatch [regex]::Escape($state.previousPowerPlan)) { Say 'Power plan: your old plan no longer exists. Choose one in Windows power settings.' Yellow }
     elseif ($DryRun) { Say "Would restore power plan $($state.previousPowerPlan)" Yellow }
     else {
       powercfg /setactive $state.previousPowerPlan
@@ -290,7 +291,9 @@ if ($Action -eq 'Restore') {
   }
 
   if ($state.rawAccelFolder) {
-    if ($DryRun) { Say 'Would restore your normal Raw Accel settings.' Yellow }
+    $rawFiles = @('writer.exe', 'settings.json' | Where-Object { Test-Path -LiteralPath (Join-Path $state.rawAccelFolder $_) })
+    if (-not (Test-RawAccelDriver) -or $rawFiles.Count -lt 2) { Say 'Raw Accel: it was moved or removed. If you still use it, open rawaccel.exe and click Apply.' Yellow }
+    elseif ($DryRun) { Say 'Would restore your normal Raw Accel settings.' Yellow }
     elseif (Invoke-RawAccel $state.rawAccelFolder (Join-Path $state.rawAccelFolder 'settings.json')) { Say 'Raw Accel: your normal settings are back' Green }
     else { $script:rawAccelFolder = $state.rawAccelFolder; Say 'Raw Accel: could not be restored. Open rawaccel.exe and click Apply.' Red }
   }
