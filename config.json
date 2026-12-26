@@ -1,0 +1,22 @@
+{
+  "highPerformancePlan": true,
+  "pauseServices": ["WSearch", "DoSvc"],
+  "pauseWindowsUpdate": false,
+  "launch": "",
+  "launchArguments": "",
+  "apps": [
+    { "name": "Google Chrome", "processes": ["chrome"], "force": false },
+    { "name": "Microsoft Edge", "processes": ["msedge"], "force": false },
+    { "name": "Firefox", "processes": ["firefox"], "force": false },
+    { "name": "Opera", "processes": ["opera"], "force": false },
+    { "name": "Brave", "processes": ["brave"], "force": false },
+    { "name": "Spotify", "processes": ["Spotify"], "force": true },
+    { "name": "Microsoft Teams", "processes": ["Teams", "ms-teams"], "force": false },
+    { "name": "Slack", "processes": ["slack"], "force": false },
+    { "name": "WhatsApp", "processes": ["WhatsApp"], "force": false },
+    { "name": "Telegram", "processes": ["Telegram"], "force": false },
+    { "name": "qBittorrent", "processes": ["qbittorrent"], "force": false },
+    { "name": "Stremio", "processes": ["stremio", "stremio-runtime"], "force": true },
+    { "name": "Phone Link", "processes": ["PhoneExperienceHost"], "force": true }
+  ]
+}
