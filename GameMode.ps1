@@ -74,6 +74,14 @@ function Get-PowerPlan {
   if ((powercfg /getactivescheme | Out-String) -match '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') { $Matches[0].ToLower() }
 }
 
+# Highest processor speed the active plan allows when plugged in, in percent. 0 = unknown.
+# powercfg prints the current AC and DC values last, in every display language.
+function Get-ProcessorLimit {
+  $values = [regex]::Matches((powercfg /query SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 2>$null | Out-String), '0x[0-9a-fA-F]{8}')
+  if ($values.Count -lt 2) { return 0 }
+  [Convert]::ToInt32($values[$values.Count - 2].Value, 16)
+}
+
 # ---------- Raw Accel (optional) ----------
 $RawAccelSetupFile   = Join-Path (Split-Path -Parent $StateFile) 'rawaccel-setup.json'
 $RawAccelProfileFile = Join-Path (Split-Path -Parent $StateFile) 'rawaccel-profile.json'
@@ -378,6 +386,12 @@ else {
   Save-State $oldPlan $paused $startedAt
   powercfg /setactive $HighPerformance
   if ($LASTEXITCODE -eq 0) { Say '  Switched to High performance.' Green } else { Say '  Windows refused the change.' Red }
+}
+
+$limit = Get-ProcessorLimit
+if ($limit -gt 0 -and $limit -lt 100 -and -not $onBattery) {
+  Say "  Note: this plan limits the processor to $limit%, which can turn Turbo Boost off and lower FPS." Yellow
+  Say '  If you did not set that on purpose, see "Processor limit" in the README.' Yellow
 }
 
 # ---------- 3. services ----------

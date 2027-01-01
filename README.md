@@ -4,7 +4,7 @@ A small "before gaming" script for Windows 10 and 11. It closes background apps,
 
 It is plain PowerShell, with nothing to install and nothing running in the background.
 
-> **v0.9.2 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
+> **v0.9.3 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
 
 ## How to use
 
@@ -85,6 +85,20 @@ The curve is Natural with Gain on and a limit of 1.5. The offset and decay rate 
 - If you already have your own Raw Accel settings, you can choose to keep them.
 - Your Raw Accel `settings.json` is never edited. The gaming profile is saved separately.
 - Check that your game or tournament allows mouse acceleration software.
+
+## Processor limit
+
+Some PCs have a power plan that limits the processor to 99%, which turns Turbo Boost off. `Start.cmd` warns you if it finds this. It does not change it, because some people set a limit on purpose to keep a laptop cool.
+
+To remove the limit, open PowerShell as administrator and run these two lines. They change the plan that is active at that moment:
+
+```powershell
+powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100
+powercfg /setactive SCHEME_CURRENT
+```
+
+Your processor may run warmer, so check its temperature afterwards. To undo it, run the same lines with your old number.
+
 ## Command line
 
 ```powershell
