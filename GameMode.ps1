@@ -133,8 +133,21 @@ function New-RawAccelProfile($Settings, [double]$Dpi, [double]$Multiplier) {
     $a.mode = 'natural'; $a.'Gain / Velocity' = $true
     $a.inputOffset = [math]::Round(2.0 * $scale, 3); $a.decayRate = [math]::Round(0.05 / $scale, 5); $a.limit = 1.5
   }
+  $Settings.defaultDeviceConfig.disable = $false   # otherwise the profile would do nothing
   $Settings.defaultDeviceConfig.'DPI (normalizes input speed unit: counts/ms -> in/s)' = 0
   $Settings
+}
+
+# True if the person changed anything that affects how the mouse feels.
+function Test-RawAccelCustom($Settings) {
+  $rap = @($Settings.profiles)[0]; $device = $Settings.defaultDeviceConfig
+  if ($rap.'Whole or horizontal accel parameters'.mode -ne 'noaccel' -or $rap.'Vertical accel parameters'.mode -ne 'noaccel') { return $true }
+  $normal = @{
+    'Output DPI' = 1000; 'Y/X output DPI ratio (vertical sens multiplier)' = 1; 'L/R output DPI ratio (left sens multiplier)' = 1
+    'U/D output DPI ratio (up sens multiplier)' = 1; 'Degrees of rotation' = 0; 'Degrees of angle snapping' = 0; 'Input Speed Cap' = 0
+  }
+  foreach ($name in $normal.Keys) { if ($rap.PSObject.Properties[$name] -and $rap.$name -ne $normal[$name]) { return $true } }
+  $device.disable -eq $true -or $device.'DPI (normalizes input speed unit: counts/ms -> in/s)' -gt 0
 }
 
 function Invoke-RawAccelSetup {
@@ -166,7 +179,7 @@ function Invoke-RawAccelSetup {
     $rap.PSObject.Properties['Vertical accel parameters'] -and $settings.defaultDeviceConfig
   if (-not $known) { throw 'This Raw Accel version is not supported. Please use version 1.7 or newer.' }
   $special = @($settings.profiles).Count -gt 1 -or @($settings.devices | Where-Object { $_ }).Count -gt 0
-  $custom  = $rap.'Whole or horizontal accel parameters'.mode -ne 'noaccel' -or $rap.'Output DPI' -ne 1000
+  $custom  = Test-RawAccelCustom $settings
 
   $choice = 2
   if ($special) { Say 'You use several Raw Accel profiles or devices, so your own settings will be used unchanged.' Yellow; $choice = 1 }
@@ -183,14 +196,20 @@ function Invoke-RawAccelSetup {
   }
 
   Say ''
-  $dpi = Read-Number 'Your mouse DPI (for example 800)' 100 32000
-  Say '  1 = Valorant   2 = CS2 or Apex Legends   3 = Overwatch 2   4 = another game'
-  $game = [int][math]::Floor((Read-Number 'Which game is your sensitivity from?' 1 4))
-  if ($game -eq 4) { $sens = 0; $cm = Read-Number 'How many cm do you move the mouse for a full 360 turn? (press Enter if unsure)' 3 300 35 }
-  else {
-    $sens = Read-Number 'Your in-game sensitivity (for example 0.4)' 0.001 100
-    $yaw = @(0, 0.07, 0.022, 0.0066)[$game]   # degrees turned per mouse count at sensitivity 1
-    $cm = 360 / ($yaw * $sens * $dpi) * 2.54
+  for ($ask = 0; ; $ask++) {
+    if ($ask -ge 3) { throw 'The numbers still looked unusual. Check your DPI and sensitivity, then run setup again.' }
+    $dpi = Read-Number 'Your mouse DPI (for example 800)' 100 32000
+    Say '  1 = Valorant   2 = CS2 or Apex Legends   3 = Overwatch 2   4 = another game'
+    $game = [int][math]::Floor((Read-Number 'Which game is your sensitivity from?' 1 4))
+    if ($game -eq 4) { $sens = 0; $cm = Read-Number 'How many cm do you move the mouse for a full 360 turn? (press Enter if unsure)' 3 300 35 }
+    else {
+      $sens = Read-Number 'Your in-game sensitivity (for example 0.4)' 0.001 100
+      $yaw = @(0, 0.07, 0.022, 0.0066)[$game]   # degrees turned per mouse count at sensitivity 1
+      $cm = 360 / ($yaw * $sens * $dpi) * 2.54
+    }
+    if ($cm -ge 5 -and $cm -le 150) { break }
+    Say ('  That means {0:N1} cm of mouse movement for a full turn, which is very unusual. Was there a typing mistake?' -f $cm) Yellow
+    if ((Read-Host '  Are your DPI and sensitivity correct? (Y = yes, N = type them again)') -match '^\s*y') { break }
   }
   $multiplier = Get-RawAccelMultiplier $cm
   Say ''
