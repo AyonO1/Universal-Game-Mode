@@ -7,6 +7,6 @@ echo.
 pause
 exit /b 1
 :run
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0GameMode.ps1" -Action Start -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0GameMode.ps1" -Action Menu
 echo.
 pause

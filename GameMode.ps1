@@ -2,6 +2,7 @@
 .SYNOPSIS
   Universal Game Mode - a small, reversible "before gaming" script for Windows 10 and 11.
 .DESCRIPTION
+  Menu    : what "Game Mode.cmd" opens. Shows if Game Mode is on and offers the actions below.
   Start   : closes background apps you list, switches to the High performance power plan and
             pauses a few background services. What it changed is saved first.
   Restore : puts back the power plan and the services that Start changed.
@@ -17,7 +18,7 @@
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('Start','Restore','Status','SetupRawAccel','UpdateRawAccel','PauseServices','ResumeServices')][string]$Action = 'Start',
+  [ValidateSet('Menu','Start','Restore','Status','SetupRawAccel','UpdateRawAccel','PauseServices','ResumeServices')][string]$Action = 'Start',
   [string]$ConfigFile = '',   # default: config.json next to this script
   [string]$StateFile  = '',   # default: %LOCALAPPDATA%\UniversalGameMode\state.json
   [string]$Services   = '',   # internal: used by the elevated copy of this script
@@ -400,7 +401,7 @@ function Install-RawAccel {
 # Returns nothing. Any problem before the last step leaves the old version as it was.
 function Invoke-RawAccelUpdate([string]$Folder, [switch]$Manual, [switch]$NoQuestion) {
   if (-not (Test-RawAccelDriver)) { if ($Manual) { Say 'Raw Accel is not installed on this PC.' Yellow }; return }
-  if (-not $Folder -or -not (Test-Path -LiteralPath (Join-Path $Folder 'rawaccel.exe'))) { if ($Manual) { Say 'the Raw Accel program was not found. Run RawAccel-Setup.cmd first.' Yellow }; return }
+  if (-not $Folder -or -not (Test-Path -LiteralPath (Join-Path $Folder 'rawaccel.exe'))) { if ($Manual) { Say 'the Raw Accel program was not found. Choose "Mouse settings" in the menu first.' Yellow }; return }
   $Folder = [IO.Path]::GetFullPath($Folder).TrimEnd('\')
   $saved = Read-RawAccelUpdate
   try { $tag = Get-RawAccelLatestTag } catch { Say 'Raw Accel: could not check for updates. Your version still works.' Yellow; return }
@@ -418,9 +419,9 @@ function Invoke-RawAccelUpdate([string]$Folder, [switch]$Manual, [switch]$NoQues
   if ($NoQuestion -and ([datetime]$release.published_at).ToUniversalTime() -gt [datetime]::UtcNow.AddDays(-7)) { Say '  It is less than 7 days old, so it will be installed later.' Yellow; return }
   if (-not $NoQuestion -and (Read-Host '  Update it now? Do not do this just before a match. (Y/N)') -notmatch '^\s*y') {
     Save-RawAccelUpdate $Folder "$($saved.installed)" $release.tag_name
-    Say '  Skipped. Run RawAccel-Update.cmd if you change your mind.'; return
+    Say '  Skipped. Choose "Check for Raw Accel updates" in the menu if you change your mind.'; return
   }
-  if (Get-Process -Name rawaccel -ErrorAction SilentlyContinue) { Say '  Close the Raw Accel window first, then run RawAccel-Update.cmd.' Yellow; return }
+  if (Get-Process -Name rawaccel -ErrorAction SilentlyContinue) { Say '  Close the Raw Accel window first, then choose "Check for Raw Accel updates" in the menu.' Yellow; return }
 
   $work = Join-Path (Split-Path -Parent $StateFile) ('rawaccel-download-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
   $backup = Join-Path (Split-Path -Parent $StateFile) ('rawaccel-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
@@ -446,7 +447,7 @@ function Invoke-RawAccelUpdate([string]$Folder, [switch]$Manual, [switch]$NoQues
     Save-RawAccelUpdate $Folder $release.tag_name ''
     Say "  Raw Accel was updated to $latest. Your settings were kept." Green
     if ($driverChanged) { Say '  RESTART THE PC before you play. Raw Accel may not work until then.' Yellow }
-    Say '  If you use a gaming profile, run RawAccel-Setup.cmd again.'
+    Say '  If you use a gaming profile, choose "Mouse settings" in the menu to make it again.'
     Say "  Your old version is saved in: $backup"
   } catch {
     Say "  Update stopped: $($_.Exception.Message)." Red
@@ -460,7 +461,7 @@ function Invoke-RawAccelUpdate([string]$Folder, [switch]$Manual, [switch]$NoQues
       if ($failed) { Say "  $failed file(s) could not be put back. Copy them by hand from: $backup" Red } else { Say '  Your old version was put back.' Yellow }
       if (-not $driverChanged -and (Test-Path -LiteralPath (Join-Path $Folder 'settings.json'))) { [void](Invoke-RawAccel $Folder (Join-Path $Folder 'settings.json')) }
     } elseif (-not $driverChanged) { Say '  Nothing was changed.' }
-    if ($driverChanged) { Say '  The new driver is installed but the program is not. Run RawAccel-Update.cmd again before you restart.' Red }
+    if ($driverChanged) { Say '  The new driver is installed but the program is not. Choose "Check for Raw Accel updates" again before you restart.' Red }
   } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
   }
@@ -501,6 +502,71 @@ function Test-UpdateBusy {
 }
 
 function Get-FreeRam { '{0:N1} GB' -f ((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB) }
+
+# ---------- menu and desktop shortcut ----------
+$ShortcutFile = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Universal Game Mode.lnk'
+$MenuFile     = Join-Path (Split-Path -Parent $StateFile) 'menu.json'   # remembers that the shortcut question was asked
+
+function New-GameModeShortcut {
+  $target = Join-Path $PSScriptRoot 'Game Mode.cmd'
+  try {
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($ShortcutFile)
+    $link.TargetPath = $target; $link.WorkingDirectory = $PSScriptRoot; $link.Description = 'Turn Universal Game Mode on or off'
+    $link.IconLocation = "$env:SystemRoot\System32\main.cpl,0"
+    $link.Save()
+    # Read it back: Windows cannot store every folder name this way.
+    if ((New-Object -ComObject WScript.Shell).CreateShortcut($ShortcutFile).TargetPath -ne $target) { throw 'this folder name is not supported' }
+    Say 'The shortcut "Universal Game Mode" is on your desktop. Do not move this folder, or make it again.' Green
+  } catch { Say "The shortcut could not be made: $($_.Exception.Message)" Yellow; Say 'You can right-click "Game Mode.cmd" and choose Send to > Desktop instead.' }
+}
+
+# Each action runs as its own copy of this script, so the menu always returns.
+function Invoke-MenuAction([string]$Name, [switch]$Preview) {
+  $exe = (Get-Process -Id $PID).Path
+  $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Action', $Name, '-ConfigFile', $ConfigFile, '-StateFile', $StateFile)
+  if ($Preview) { $arguments += '-DryRun' }
+  & $exe @arguments
+}
+
+function Show-Menu {
+  if (-not (Test-Path -LiteralPath $MenuFile)) {
+    Say ''; Say 'Welcome to Universal Game Mode!' Cyan
+    $yes = (Read-Host 'Put a shortcut on your desktop, so it is easy to open? (Y/N)') -match '^\s*y'
+    if ($yes) { New-GameModeShortcut }
+    try {
+      $folder = Split-Path -Parent $MenuFile
+      if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null }
+      '{ "shortcutAsked": true }' | Set-Content -LiteralPath $MenuFile -Encoding UTF8 -ErrorAction Stop
+    } catch { Write-Verbose $_ }
+  }
+  for ($turn = 0; $turn -lt 50; $turn++) {
+    $on = Test-Path -LiteralPath $StateFile
+    Say ''; Say '=========== UNIVERSAL GAME MODE ===========' Cyan
+    if ($on) { Say ' Game Mode is ON' Green; Say ''; Say ' Press Enter = Turn OFF (after playing)' White }
+    else { Say ' Game Mode is OFF'; Say ''; Say ' Press Enter = Turn ON (before playing)' White }
+    Say ''
+    Say ' 2 = Mouse settings (Raw Accel, optional)'
+    Say ' 3 = Preview (shows what it would do, changes nothing)'
+    Say ' 4 = Check for Raw Accel updates'
+    Say ' 5 = Put a shortcut on the desktop'
+    Say ' 6 = Exit'
+    Say ''
+    switch ("$(Read-Host ' Your choice')".Trim()) {
+      { $_ -eq '' -or $_ -eq '1' } {
+        if ($on) { Invoke-MenuAction 'Restore' } else { Invoke-MenuAction 'Start' }
+        return
+      }
+      '2' { Invoke-MenuAction 'SetupRawAccel' }
+      '3' { Invoke-MenuAction 'Start' -Preview }
+      '4' { Invoke-MenuAction 'UpdateRawAccel' }
+      '5' { New-GameModeShortcut }
+      '6' { return }
+      default { Say ' Press Enter, or type a number from 2 to 6.' Yellow }
+    }
+  }
+}
+
+if ($Action -eq 'Menu') { Show-Menu; exit 0 }
 
 try { $state = Read-State }
 catch { Say "The saved state file cannot be read: $StateFile" Red; Say 'Check it, or delete it and set your power plan by hand.'; exit 1 }
@@ -575,7 +641,7 @@ if ($Action -eq 'Restore') {
   if ($DryRun) { Say 'Dry run: nothing was changed.' Yellow; exit 0 }
   if ($planLeft -or $servicesLeft.Count -or $script:rawAccelFolder) {
     Save-State $planLeft $servicesLeft $state.startedAt
-    Say 'Not everything was restored. Run Restore again, or restart the PC to bring services back.' Yellow
+    Say 'Not everything was restored. Turn it OFF again, or restart the PC to bring services back.' Yellow
     exit 1
   }
   Remove-Item -LiteralPath $StateFile
@@ -609,7 +675,7 @@ if (-not $DryRun -and -not $Yes -and -not (Test-Path -LiteralPath $RawAccelSetup
   if ((Read-Host $question) -match '^\s*y') {
     try { Invoke-RawAccelSetup } catch { Say "Raw Accel setup stopped: $($_.Exception.Message)" Yellow }
   }
-  if (-not (Test-Path -LiteralPath $RawAccelSetupFile)) { Save-RawAccelSetup @{ enabled = $false }; Say 'Skipped. Run RawAccel-Setup.cmd if you change your mind.' }
+  if (-not (Test-Path -LiteralPath $RawAccelSetupFile)) { Save-RawAccelSetup @{ enabled = $false }; Say 'Skipped. Choose "Mouse settings" in the menu if you change your mind.' }
 }
 # ---------- 1. apps ----------
 Say ''; Say '[1/4] Background apps' Cyan
@@ -702,7 +768,7 @@ elseif ($rawSetup.mode -eq 'existing') {
   elseif (Invoke-RawAccel $rawSetup.folder (Join-Path $rawSetup.folder 'settings.json')) { Say '  Your own settings were applied.' Green }
   else { Say '  Your settings could not be applied. Open rawaccel.exe and click Apply.' Yellow }
 }
-elseif (-not (Test-Path -LiteralPath $RawAccelProfileFile)) { Say '  Skipped: run RawAccel-Setup.cmd again.' Yellow }
+elseif (-not (Test-Path -LiteralPath $RawAccelProfileFile)) { Say '  Skipped: choose "Mouse settings" in the menu again.' Yellow }
 elseif ($DryRun) { Say "  Would apply your gaming profile (DPI $($rawSetup.dpi), multiplier $($rawSetup.multiplier))." Yellow }
 else {
   $script:rawAccelFolder = $rawSetup.folder
@@ -722,5 +788,5 @@ if ($config.launch) {
     Start-Process @launch; Say 'Game started.' Green
   } catch { Say "The game could not be started: $($_.Exception.Message)" Red }
 }
-Say 'Ready. Run "Restore.cmd" when you finish playing.' Green
+Say 'Ready. Open Game Mode again when you finish playing, and turn it OFF.' Green
 exit 0

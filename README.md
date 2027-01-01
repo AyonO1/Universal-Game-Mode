@@ -4,14 +4,16 @@ A small "before gaming" script for Windows 10 and 11. It closes background apps,
 
 It is plain PowerShell, with nothing to install and nothing running in the background.
 
-> **v0.9.6 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
+> **v0.9.7 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
 
 ## How to use
 
 1. Click **Code > Download ZIP** and extract it.
-2. Run **`Preview.cmd`** to see what it would do. This changes nothing.
-3. Run **`Start.cmd`** before you play. Save your work first.
-4. Run **`Restore.cmd`** when you finish.
+2. Open **`Game Mode.cmd`**. The first time, it offers to put a shortcut on your desktop.
+3. **Before you play:** save your work, open it and press **Enter** to turn Game Mode on.
+4. **After you play:** open it again and press **Enter** to turn it off.
+
+The menu always shows whether Game Mode is on or off. Choose **3** first if you want to see what it would do without changing anything.
 
 Windows asks for administrator permission only to pause or start services. If you click No, the rest still works.
 
@@ -19,7 +21,7 @@ SmartScreen may warn you because the files came from the internet. Read the scri
 
 ## What it changes
 
-| Step | Start | Restore |
+| Step | Turn on | Turn off |
 |---|---|---|
 | Apps | Lists the running apps from `config.json`, asks you, then closes them | Not reopened |
 | Power plan | Switches to High performance (skipped on battery) | Returns to your previous plan |
@@ -28,7 +30,7 @@ SmartScreen may warn you because the files came from the internet. Read the scri
 
 It does not touch games, anti-cheat software, Windows Defender or the registry. The optional Raw Accel step can install, update and load settings into the Raw Accel mouse driver. It installs nothing unless you say yes.
 
-If you restart without running Restore, paused services return to their normal startup behaviour, but the power plan stays on High performance. Run `Restore.cmd` to put it back.
+If you restart without turning it off, paused services return to their normal startup behaviour, but the power plan stays on High performance. Open `Game Mode.cmd` and turn it off to put it back.
 
 ## Will it give me more FPS?
 
@@ -63,7 +65,7 @@ In JSON, write `\\` for each `\` in a path, for example `"C:\\Games\\game.exe"`.
 
 [Raw Accel](https://github.com/RawAccelOfficial/rawaccel) is a separate mouse acceleration driver by other developers. Game Mode works without it. If you do not want mouse acceleration, say no and skip this section.
 
-Run **`RawAccel-Setup.cmd`**. The first `Start.cmd` also offers this.
+Open `Game Mode.cmd` and choose **2**. It also offers this the first time you turn Game Mode on.
 
 - **Already have Raw Accel 1.7 or newer?** Setup looks for it on your PC.
 - **Do not have it?** Setup can download the official version from GitHub and run its installer. Click Yes when Windows asks, press a key when the installer finishes, and restart the PC once. It goes in `%LOCALAPPDATA%\Programs\RawAccel`. To remove it, run `uninstaller.exe` there and restart.
@@ -102,7 +104,7 @@ Everything else is worked out for you. It calculates how far you move the mouse 
 
 ### Raw Accel updates
 
-If you set up Raw Accel, `Restore.cmd` checks the official Raw Accel page on GitHub for a newer version. You can also run **`RawAccel-Update.cmd`** at any time. It asks before it updates anything, and if you say no it does not ask again for that version.
+If you set up Raw Accel, turning Game Mode off also checks the official Raw Accel page on GitHub for a newer version. You can also choose **4** in the menu at any time. It asks before it updates anything, and if you say no it does not ask again for that version.
 
 If you agree, it:
 
@@ -115,7 +117,7 @@ Your old version is saved first. If a step fails, the program files are put back
 
 ## Processor limit
 
-Some PCs have a power plan that limits the processor to 99%, which turns Turbo Boost off. `Start.cmd` warns you if it finds this. It does not change it, because some people set a limit on purpose to keep a laptop cool.
+Some PCs have a power plan that limits the processor to 99%, which turns Turbo Boost off. Game Mode warns you if it finds this. It does not change it, because some people set a limit on purpose to keep a laptop cool.
 
 To remove the limit, open PowerShell as administrator and run these two lines. They change the plan that is active at that moment:
 
