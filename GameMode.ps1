@@ -6,12 +6,12 @@
             pauses a few background services. What it changed is saved first.
   Restore : puts back the power plan and the services that Start changed.
   Status  : shows whether Game Mode is on. Changes nothing.
-  SetupRawAccel : optional, for people who already use Raw Accel. Asks for mouse DPI and
+  SetupRawAccel : optional. Finds Raw Accel, or offers to install it. Asks for mouse DPI and
             in-game sensitivity and makes a separate gaming profile from them.
   UpdateRawAccel : optional. Checks the official Raw Accel page for a newer version and installs it
             after you agree. Restore does the same check if Raw Accel is set up.
   It does not touch games, anti-cheat, Windows Defender or the registry. The only driver it can
-  update is Raw Accel, and only if you already have it. That uses Raw Accel's own installer.
+  install or update is Raw Accel, only if you say yes, with Raw Accel's own installer.
 .EXAMPLE
   .\GameMode.ps1 -Action Start -DryRun
 #>
@@ -124,18 +124,49 @@ function Read-Number([string]$Prompt, [double]$Min, [double]$Max, [double]$Defau
   throw 'No valid answer was given.'
 }
 
-# Starting point, not a perfect answer: fast players get slower small aim, slow players keep theirs.
-function Get-RawAccelMultiplier([double]$Cm) { if ($Cm -lt 25) { 0.70 } elseif ($Cm -le 45) { 0.85 } else { 1.00 } }
+# Yaw = degrees turned per mouse count at sensitivity 1. TypicalCm = mouse movement for a full turn that
+# professional players of that game typically use (40 where no good data was found).
+$Games = @(
+  [pscustomobject]@{ Name = 'Valorant';          Yaw = 0.07;       TypicalCm = 50; Example = '0.4' }
+  [pscustomobject]@{ Name = 'CS2';               Yaw = 0.022;      TypicalCm = 50; Example = '1.0' }
+  [pscustomobject]@{ Name = 'Apex Legends';      Yaw = 0.022;      TypicalCm = 37; Example = '1.4' }
+  [pscustomobject]@{ Name = 'Overwatch 2';       Yaw = 0.0066;     TypicalCm = 35; Example = '5' }
+  [pscustomobject]@{ Name = 'Marvel Rivals';     Yaw = 0.0175;     TypicalCm = 35; Example = '1.6' }
+  [pscustomobject]@{ Name = 'Fortnite';          Yaw = 0.005555;   TypicalCm = 40; Example = '6.5 for 6.5%' }
+  [pscustomobject]@{ Name = 'Rainbow Six Siege'; Yaw = 0.00572958; TypicalCm = 40; Example = '10' }
+  [pscustomobject]@{ Name = 'Call of Duty';      Yaw = 0.0066;     TypicalCm = 40; Example = '5' }
+)
 
-function New-RawAccelProfile($Settings, [double]$Dpi, [double]$Multiplier) {
+function Limit([double]$Value, [double]$Min, [double]$Max) { [math]::Min($Max, [math]::Max($Min, $Value)) }
+
+# Works out the whole curve from how far the mouse moves for a full turn. Smooth, so a small change in
+# DPI or sensitivity gives a small change in feel. Ideas behind it:
+#  - Slow aim moves a third of the way (on a log scale) towards what professionals use, so habits still
+#    work. People who are already that slow keep their exact sensitivity.
+#  - Fast flicks stay close to normal speed for fast players, and get a growing boost for slow players,
+#    who otherwise run out of mousepad. A study by NVIDIA found 20 to 80 cm generally works best.
+#  - Slow players move their hand faster for the same turn, so the boost starts at a higher hand speed.
+function Get-RawAccelTuning([double]$Cm, [double]$TypicalCm = 40) {
+  $slow = Limit ([math]::Pow($Cm / $TypicalCm, 1 / 3)) 0.5 1
+  $fast = Limit (1.05 * [math]::Pow($Cm / 18, 0.3)) 1.05 1.6
+  $hand = Limit ([math]::Sqrt($Cm / 18)) 0.7 2
+  $slow = [math]::Round($slow, 2)
+  [pscustomobject]@{
+    Multiplier = $slow
+    Limit      = [math]::Round($fast / $slow, 2)
+    Offset     = 1.25 * $hand   # inches per second where the boost starts
+    Decay      = 0.08 / $hand   # how quickly it grows, per inch per second
+  }
+}
+function New-RawAccelProfile($Settings, [double]$Dpi, $Tuning) {
   # Raw Accel measures speed in counts/ms, which grows with DPI. Scaling keeps the same feel in the hand.
-  $scale = $Dpi / 1600
+  $scale = $Dpi / 1000
   $rap = @($Settings.profiles)[0]
-  $rap.'Output DPI' = [math]::Round(1000 * $Multiplier, 1)
+  $rap.'Output DPI' = [math]::Round(1000 * $Tuning.Multiplier, 1)
   foreach ($part in 'Whole or horizontal accel parameters', 'Vertical accel parameters') {
     $a = $rap.$part
     $a.mode = 'natural'; $a.'Gain / Velocity' = $true
-    $a.inputOffset = [math]::Round(2.0 * $scale, 3); $a.decayRate = [math]::Round(0.05 / $scale, 5); $a.limit = 1.5
+    $a.inputOffset = [math]::Round($Tuning.Offset * $scale, 3); $a.decayRate = [math]::Round($Tuning.Decay / $scale, 5); $a.limit = $Tuning.Limit
   }
   $Settings.defaultDeviceConfig.disable = $false   # otherwise the profile would do nothing
   $Settings.defaultDeviceConfig.'DPI (normalizes input speed unit: counts/ms -> in/s)' = 0
@@ -155,26 +186,15 @@ function Test-RawAccelCustom($Settings) {
 }
 
 function Invoke-RawAccelSetup {
-  if (-not (Test-RawAccelDriver)) {
-    Say 'Raw Accel is not installed on this PC, and Game Mode works fine without it.' Yellow
-    Say 'If you want it, get it only from https://github.com/RawAccelOfficial/rawaccel/releases'
-    Say 'Run its installer.exe, restart the PC, open rawaccel.exe once, then run this setup again.'
-    return
-  }
-  $old = Read-RawAccelSetup
-  $folder = ''
-  $process = Get-Process -Name rawaccel -ErrorAction SilentlyContinue | Where-Object Path | Select-Object -First 1
-  if ($old -and $old.folder -and (Test-Path -LiteralPath (Join-Path $old.folder 'writer.exe'))) { $folder = $old.folder }
-  elseif ($process) { $folder = Split-Path -Parent $process.Path }
-  if (-not $folder) {
-    $text = "$(Read-Host 'Drag rawaccel.exe into this window and press Enter')".Trim().Trim('&').Trim().Trim('"', "'")
-    if (-not $text) { throw 'No folder was given.' }
-    $folder = if (Test-Path -LiteralPath $text -PathType Leaf) { Split-Path -Parent $text } else { $text }
+  $folder = Find-RawAccelFolder
+  if (-not $folder -or -not (Test-RawAccelDriver)) {
+    if ($folder) { Say "The Raw Accel program is in $folder, but its driver is not installed." Yellow; Say 'Run installer.exe there, restart the PC, then run this setup again.'; return }
+    $folder = Install-RawAccel
+    if (-not $folder) { return }
   }
   $folder = [IO.Path]::GetFullPath($folder)
   $settingsFile = Join-Path $folder 'settings.json'
-  if (-not (Test-Path -LiteralPath (Join-Path $folder 'writer.exe'))) { throw "writer.exe was not found in $folder" }
-  if (-not (Test-Path -LiteralPath $settingsFile)) { throw 'settings.json was not found. Open rawaccel.exe once and click Apply, then try again.' }
+  if (-not (Test-Path -LiteralPath $settingsFile) -and -not (New-RawAccelSettings $folder)) { throw 'settings.json was not found. Open rawaccel.exe once and click Apply, then try again.' }
   Say "Raw Accel folder: $folder"
   $settings = Get-Content -LiteralPath $settingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
 
@@ -190,7 +210,7 @@ function Invoke-RawAccelSetup {
   elseif ($custom) {
     Say ''; Say 'You already have your own Raw Accel settings.'
     Say '  1 = keep using them (recommended if your aim feels good)'
-    Say '  2 = make a new gaming profile from your DPI and sensitivity'
+    Say '  2 = let Game Mode work out new ones from your DPI and sensitivity'
     $choice = Read-Number 'Choose 1 or 2' 1 2
   }
   if ($choice -lt 2) {
@@ -203,36 +223,38 @@ function Invoke-RawAccelSetup {
   for ($ask = 0; ; $ask++) {
     if ($ask -ge 3) { throw 'The numbers still looked unusual. Check your DPI and sensitivity, then run setup again.' }
     $dpi = Read-Number 'Your mouse DPI (for example 800)' 100 32000
-    Say '  1 = Valorant   2 = CS2 or Apex Legends   3 = Overwatch 2   4 = another game'
-    $game = [int][math]::Floor((Read-Number 'Which game is your sensitivity from?' 1 4))
-    if ($game -eq 4) { $sens = 0; $cm = Read-Number 'How many cm do you move the mouse for a full 360 turn? (press Enter if unsure)' 3 300 35 }
+    for ($i = 0; $i -lt $Games.Count; $i++) { Say ('  {0} = {1}' -f ($i + 1), $Games[$i].Name) }
+    $other = $Games.Count + 1; Say "  $other = another game"
+    $number = [int][math]::Floor((Read-Number 'Which game is your sensitivity from?' 1 $other))
+    if ($number -eq $other) { $game = 'another game'; $typical = 40; $sens = 0; $cm = Read-Number 'How many cm do you move the mouse for a full 360 turn? (press Enter if unsure)' 3 300 35 }
     else {
-      $sens = Read-Number 'Your in-game sensitivity (for example 0.4)' 0.001 100
-      $yaw = @(0, 0.07, 0.022, 0.0066)[$game]   # degrees turned per mouse count at sensitivity 1
-      $cm = 360 / ($yaw * $sens * $dpi) * 2.54
+      $game = $Games[$number - 1].Name; $typical = $Games[$number - 1].TypicalCm
+      $sens = Read-Number "Your $game sensitivity (for example $($Games[$number - 1].Example))" 0.001 100
+      $cm = 360 / ($Games[$number - 1].Yaw * $sens * $dpi) * 2.54
     }
     if ($cm -ge 5 -and $cm -le 150) { break }
     Say ('  That means {0:N1} cm of mouse movement for a full turn, which is very unusual. Was there a typing mistake?' -f $cm) Yellow
     if ((Read-Host '  Are your DPI and sensitivity correct? (Y = yes, N = type them again)') -match '^\s*y') { break }
   }
-  $multiplier = Get-RawAccelMultiplier $cm
+  $tuning = Get-RawAccelTuning $cm $typical
   Say ''
-  Say ('Your 360 turn: about {0:N1} cm' -f $cm) Cyan
-  Say ('Suggested sens multiplier: {0:N2}' -f $multiplier) Cyan
-  Say ('  Small, slow aim : {0:N0}% of your speed without Raw Accel' -f (100 * $multiplier))
-  Say ('  Fast flicks     : up to {0:N0}% of your speed without Raw Accel' -f (150 * $multiplier))
-  $multiplier = Read-Number 'Press Enter to accept, or type another multiplier (0.3 to 1.5)' 0.3 1.5 $multiplier
+  Say ('Your 360 turn: about {0:N1} cm. Typical for professionals: about {1} cm.' -f $cm, $typical) Cyan
+  Say 'Your settings, worked out from that:' Cyan
+  Say ('  Slow, careful aim : {0:N0}% of your normal speed' -f (100 * $tuning.Multiplier))
+  Say ('  Fast flicks       : up to {0:N0}% of your normal speed' -f (100 * $tuning.Multiplier * $tuning.Limit))
 
-  $new = New-RawAccelProfile $settings $dpi $multiplier
-  Save-RawAccelSetup @{ enabled = $true; mode = 'profile'; folder = $folder; dpi = $dpi; sensitivity = $sens; cmPer360 = [math]::Round($cm, 1); multiplier = $multiplier }
+  $new = New-RawAccelProfile $settings $dpi $tuning
+  Save-RawAccelSetup @{ enabled = $true; mode = 'profile'; folder = $folder; game = $game; dpi = $dpi; sensitivity = $sens; cmPer360 = [math]::Round($cm, 1); multiplier = $tuning.Multiplier; limit = $tuning.Limit }
   $new | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $RawAccelProfileFile -Encoding UTF8 -ErrorAction Stop
   Say 'Saved. Start will apply it, and Restore will bring your normal settings back.' Green
-  Say 'Do not change your DPI or in-game sensitivity. This is a starting point, so run setup again to adjust it.'
+  if (-not (Test-RawAccelRunning)) { Say 'RESTART THE PC first. Raw Accel works only after a restart.' Yellow }
+  Say 'Keep your DPI and in-game sensitivity the same. Give it a few days, because a new feel takes practice.'
 }
 
 # ---------- Raw Accel updates (optional) ----------
 $RawAccelUpdateFile = Join-Path (Split-Path -Parent $StateFile) 'rawaccel-update.json'
 $RawAccelDriverFile = Join-Path $env:SystemRoot 'System32\drivers\rawaccel.sys'
+$RawAccelHome = Join-Path $env:LOCALAPPDATA 'Programs\RawAccel'   # used only if Game Mode installs Raw Accel
 
 # GitHub's normal page sends you on to the newest version. Unlike the API it has no small hourly
 # limit, which people who share an internet address would often reach.
@@ -282,10 +304,103 @@ function Install-RawAccelDriver([string]$Folder) {
   Test-SameFile (Join-Path $Folder 'driver\rawaccel.sys') $RawAccelDriverFile
 }
 
+function Test-RawAccelRunning { (Get-Service -Name rawaccel -ErrorAction SilentlyContinue).Status -eq 'Running' }
+
+# Looks in the quick places first. Returns the folder that holds rawaccel.exe and writer.exe, or nothing.
+function Find-RawAccelFolder {
+  $good = { param($f) $f -and (Test-Path -LiteralPath (Join-Path $f 'rawaccel.exe')) -and (Test-Path -LiteralPath (Join-Path $f 'writer.exe')) }
+  $quick = @("$((Read-RawAccelSetup).folder)", "$((Read-RawAccelUpdate).folder)")
+  $quick += @(Get-Process -Name rawaccel -ErrorAction SilentlyContinue | Where-Object Path | ForEach-Object { Split-Path -Parent $_.Path })
+  $quick += $RawAccelHome
+  foreach ($f in $quick) { if (& $good $f) { return $f } }
+  # many people start Raw Accel's writer.exe with a scheduled task
+  $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object { $_.Actions.Execute } | Where-Object { $_ -match '(rawaccel|writer)\.exe' })
+  foreach ($t in $tasks) { $f = Split-Path -Parent ([Environment]::ExpandEnvironmentVariables($t).Trim('"')); if (& $good $f) { return $f } }
+  Say 'Looking for Raw Accel on this PC...'
+  $places = @([Environment]::GetFolderPath('Desktop'), (Join-Path $env:USERPROFILE 'Downloads'), [Environment]::GetFolderPath('MyDocuments'))
+  $places += @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady } | ForEach-Object { $_.Name })
+  foreach ($place in $places) {
+    if (-not $place -or -not (Test-Path -LiteralPath $place)) { continue }
+    $exe = Get-ChildItem -LiteralPath $place -Directory -Recurse -Depth 2 -Filter '*raw*accel*' -ErrorAction SilentlyContinue |
+      ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -Depth 2 -Filter rawaccel.exe -File -ErrorAction SilentlyContinue } |
+      Where-Object { & $good $_.DirectoryName } |
+      Sort-Object @{ Expression = { Test-Path -LiteralPath (Join-Path $_.DirectoryName 'settings.json') }; Descending = $true }, @{ Expression = 'LastWriteTimeUtc'; Descending = $true } | Select-Object -First 1
+    if ($exe) { return $exe.DirectoryName }
+  }
+}
+
+# Downloads the official ZIP into $Work, checks it, and returns the folder with the new files.
+function Get-RawAccelFiles($Release, [string]$Work) {
+  $asset = @($Release.assets | Where-Object { $_.name -match '^RawAccel_v[\d.]+\.zip$' })[0]
+  if (-not $asset -or $asset.browser_download_url -notlike 'https://github.com/RawAccelOfficial/rawaccel/releases/download/*') { throw 'the official download was not found' }
+  if ("$($asset.digest)" -notmatch '^sha256:([0-9a-fA-F]{64})$') { throw 'the download has no checksum to compare with' }
+  $expected = $Matches[1]
+  New-Item -ItemType Directory -Path $Work -Force -ErrorAction Stop | Out-Null
+  $zip = Join-Path $Work 'rawaccel.zip'
+  $ProgressPreference = 'SilentlyContinue'
+  Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UserAgent 'UniversalGameMode' -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+  if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'the download is damaged or was changed' }
+  Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $Work 'files') -ErrorAction Stop
+  $exe = @(Get-ChildItem -LiteralPath (Join-Path $Work 'files') -Recurse -Filter rawaccel.exe)[0]
+  if (-not $exe) { throw 'the download does not contain rawaccel.exe' }
+  foreach ($f in 'writer.exe', 'installer.exe', 'driver\rawaccel.sys') { if (-not (Test-Path -LiteralPath (Join-Path $exe.DirectoryName $f))) { throw "the download does not contain $f" } }
+  $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $exe.DirectoryName 'driver\rawaccel.sys')
+  if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'the driver is not signed by Microsoft' }
+  $exe.DirectoryName
+}
+
+# Raw Accel's own default settings: no acceleration, normal speed. Made by its own library, in a
+# separate process so its files are not kept open. Fails if a Microsoft runtime is missing.
+function New-RawAccelSettings([string]$Folder) {
+  $safe = $Folder.Replace("'", "''")
+  $code = "[void][Reflection.Assembly]::LoadFrom('$safe\Newtonsoft.Json.dll'); [void][Reflection.Assembly]::LoadFrom('$safe\wrapper.dll'); " +
+    "[IO.File]::WriteAllText('$safe\settings.json', [DriverConfig]::GetDefault().ToJSON())"
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+  $errors = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded 2>&1
+  if ($errors) { Write-Verbose "$errors" }
+  Test-Path -LiteralPath (Join-Path $Folder 'settings.json')
+}
+
+# For people without Raw Accel. Asks first. Returns the folder, or nothing if it was not installed.
+function Install-RawAccel {
+  Say ''; Say 'Raw Accel was not found on this PC.' Cyan
+  Say '  It is a free mouse acceleration driver by other developers. It makes slow aim slower and fast flicks faster.'
+  Say '  Game Mode works fine without it. If you are happy with your aim, you can say no.'
+  Say '  It needs a restart, and some games or tournaments may not allow mouse acceleration.'
+  if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { Say '  This PC is not supported by Raw Accel.' Yellow; return }
+  if ((Read-Host '  Download and install the official Raw Accel now? (Y/N)') -notmatch '^\s*y') { Say '  Not installed.'; return }
+  $work = Join-Path (Split-Path -Parent $StateFile) ('rawaccel-download-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+  $created = $false
+  try {
+    try { $release = Get-RawAccelRelease } catch { throw 'GitHub could not be reached or is busy. Try again in an hour' }
+    $new = Get-RawAccelFiles $release $work
+    Say '  Downloaded and checked.' Green
+    if (Test-Path -LiteralPath $RawAccelHome) { throw "this folder already exists: $RawAccelHome" }
+    New-Item -ItemType Directory -Path $RawAccelHome -Force -ErrorAction Stop | Out-Null; $created = $true
+    Get-ChildItem -LiteralPath $new -Force | Copy-Item -Destination $RawAccelHome -Recurse -Force -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath (Join-Path $RawAccelHome 'settings.json')) -and -not (New-RawAccelSettings $RawAccelHome)) {
+      throw 'a Microsoft runtime is missing. Install https://aka.ms/vs/17/release/vc_redist.x64.exe and run setup again'
+    }
+    # The driver goes last, so a problem above leaves Windows as it was.
+    if (-not (Test-RawAccelDriver) -or -not (Test-SameFile (Join-Path $RawAccelHome 'driver\rawaccel.sys') $RawAccelDriverFile)) {
+      if (-not (Install-RawAccelDriver $RawAccelHome)) { throw 'the driver was not installed' }
+    }
+    Save-RawAccelUpdate $RawAccelHome $release.tag_name ''
+    Say "  Raw Accel is installed in: $RawAccelHome" Green
+    Say '  To remove it later, run uninstaller.exe in that folder and restart.'
+    $RawAccelHome
+  } catch {
+    Say "  Raw Accel was not installed: $($_.Exception.Message)." Red
+    if ($created) { Remove-Item -LiteralPath $RawAccelHome -Recurse -Force -ErrorAction SilentlyContinue }
+  } finally {
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+  }
+}
+
 # Returns nothing. Any problem before the last step leaves the old version as it was.
 function Invoke-RawAccelUpdate([string]$Folder, [switch]$Manual, [switch]$NoQuestion) {
   if (-not (Test-RawAccelDriver)) { if ($Manual) { Say 'Raw Accel is not installed on this PC.' Yellow }; return }
-  if (-not $Folder -or -not (Test-Path -LiteralPath (Join-Path $Folder 'rawaccel.exe'))) { if ($Manual) { Say 'rawaccel.exe was not found in that folder.' Yellow }; return }
+  if (-not $Folder -or -not (Test-Path -LiteralPath (Join-Path $Folder 'rawaccel.exe'))) { if ($Manual) { Say 'the Raw Accel program was not found. Run RawAccel-Setup.cmd first.' Yellow }; return }
   $Folder = [IO.Path]::GetFullPath($Folder).TrimEnd('\')
   $saved = Read-RawAccelUpdate
   try { $tag = Get-RawAccelLatestTag } catch { Say 'Raw Accel: could not check for updates. Your version still works.' Yellow; return }
@@ -311,23 +426,8 @@ function Invoke-RawAccelUpdate([string]$Folder, [switch]$Manual, [switch]$NoQues
   $backup = Join-Path (Split-Path -Parent $StateFile) ('rawaccel-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
   $driverChanged = $false; $replacing = $false
   try {
-    # 1. download, and check it against the checksum GitHub publishes
-    $asset = @($release.assets | Where-Object { $_.name -match '^RawAccel_v[\d.]+\.zip$' })[0]
-    if (-not $asset -or $asset.browser_download_url -notlike 'https://github.com/RawAccelOfficial/rawaccel/releases/download/*') { throw 'the official download was not found' }
-    if ("$($asset.digest)" -notmatch '^sha256:([0-9a-fA-F]{64})$') { throw 'the download has no checksum to compare with' }
-    $expected = $Matches[1]
-    New-Item -ItemType Directory -Path $work -Force -ErrorAction Stop | Out-Null
-    $zip = Join-Path $work 'rawaccel.zip'
-    $ProgressPreference = 'SilentlyContinue'
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UserAgent 'UniversalGameMode' -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
-    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'the download is damaged or was changed' }
-    Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $work 'files') -ErrorAction Stop
-    $exe = @(Get-ChildItem -LiteralPath (Join-Path $work 'files') -Recurse -Filter rawaccel.exe)[0]
-    if (-not $exe) { throw 'the download does not contain rawaccel.exe' }
-    $new = $exe.DirectoryName; $driver = Join-Path $new 'driver\rawaccel.sys'
-    foreach ($f in 'writer.exe', 'installer.exe', 'driver\rawaccel.sys') { if (-not (Test-Path -LiteralPath (Join-Path $new $f))) { throw "the download does not contain $f" } }
-    $signature = Get-AuthenticodeSignature -LiteralPath $driver
-    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'the driver is not signed by Microsoft' }
+    # 1. download and check
+    $new = Get-RawAccelFiles $release $work; $driver = Join-Path $new 'driver\rawaccel.sys'
     Say '  Downloaded and checked.' Green
 
     # 2. the driver, only if it is different
@@ -415,11 +515,7 @@ if ($Action -eq 'SetupRawAccel') {
 
 # ==================== RAW ACCEL UPDATE ====================
 if ($Action -eq 'UpdateRawAccel') {
-  if (-not $RawAccelPath) { $RawAccelPath = "$((Read-RawAccelSetup).folder)" }
-  if (-not $RawAccelPath -and (Test-RawAccelDriver) -and -not $Yes) {
-    $text = "$(Read-Host 'Drag rawaccel.exe into this window and press Enter')".Trim().Trim('&').Trim().Trim('"', "'")
-    if ($text) { $RawAccelPath = if (Test-Path -LiteralPath $text -PathType Leaf) { Split-Path -Parent $text } else { $text } }
-  }
+  if (-not $RawAccelPath -and (Test-RawAccelDriver)) { $RawAccelPath = Find-RawAccelFolder }
   Invoke-RawAccelUpdate $RawAccelPath -Manual -NoQuestion:$Yes
   exit 0
 }
@@ -506,14 +602,15 @@ $oldPlan   = if ($state) { [string]$state.previousPowerPlan } else { '' }
 
 if ($state -and $state.rawAccelFolder) { $script:rawAccelFolder = $state.rawAccelFolder }
 
-# First use on a PC that has Raw Accel: offer the setup once.
-if (-not $DryRun -and -not $Yes -and (Test-RawAccelDriver) -and -not (Test-Path -LiteralPath $RawAccelSetupFile)) {
+# First use: offer the optional Raw Accel step once.
+if (-not $DryRun -and -not $Yes -and -not (Test-Path -LiteralPath $RawAccelSetupFile)) {
   Say ''
-  if ((Read-Host 'Raw Accel was found. Set it up for Game Mode now? (Y/N)') -match '^\s*y') {
+  $question = if (Test-RawAccelDriver) { 'Raw Accel was found. Set it up for Game Mode now? (Y/N)' } else { 'Optional: do you want mouse acceleration (Raw Accel)? Most people can say no. (Y/N)' }
+  if ((Read-Host $question) -match '^\s*y') {
     try { Invoke-RawAccelSetup } catch { Say "Raw Accel setup stopped: $($_.Exception.Message)" Yellow }
-  } else { Save-RawAccelSetup @{ enabled = $false }; Say 'Skipped. Run RawAccel-Setup.cmd if you change your mind.' }
+  }
+  if (-not (Test-Path -LiteralPath $RawAccelSetupFile)) { Save-RawAccelSetup @{ enabled = $false }; Say 'Skipped. Run RawAccel-Setup.cmd if you change your mind.' }
 }
-
 # ---------- 1. apps ----------
 Say ''; Say '[1/4] Background apps' Cyan
 $protected = @(Get-AncestorName) + @('explorer','dwm','csrss','smss','wininit','winlogon','services','fontdrvhost','sihost','MsMpEng','lsass','svchost','System','audiodg','vgc','vgtray')
@@ -599,6 +696,7 @@ Say ''; Say '[4/4] Raw Accel' Cyan
 $rawSetup = Read-RawAccelSetup
 if (-not $rawSetup -or $rawSetup.enabled -ne $true) { Say '  Not set up. This step is optional.' }
 elseif (-not (Test-RawAccelDriver)) { Say '  Skipped: the Raw Accel driver is not installed.' Yellow }
+elseif (-not (Test-RawAccelRunning)) { Say '  Skipped: restart the PC once to finish installing Raw Accel.' Yellow }
 elseif ($rawSetup.mode -eq 'existing') {
   if ($DryRun) { Say '  Would apply your own Raw Accel settings.' Yellow }
   elseif (Invoke-RawAccel $rawSetup.folder (Join-Path $rawSetup.folder 'settings.json')) { Say '  Your own settings were applied.' Green }

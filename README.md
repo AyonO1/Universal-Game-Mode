@@ -4,7 +4,7 @@ A small "before gaming" script for Windows 10 and 11. It closes background apps,
 
 It is plain PowerShell, with nothing to install and nothing running in the background.
 
-> **v0.9.5 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
+> **v0.9.6 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
 
 ## How to use
 
@@ -26,7 +26,7 @@ SmartScreen may warn you because the files came from the internet. Read the scri
 | Services | Pauses Windows Search and Delivery Optimization | Starts the ones it paused |
 | Raw Accel (optional) | Applies your gaming profile | Applies your normal Raw Accel settings |
 
-It does not touch games, anti-cheat software, Windows Defender or the registry. If you set up the optional Raw Accel step, it loads settings into the Raw Accel driver you already have, and can update Raw Accel if you agree. It never installs Raw Accel on a PC that does not have it.
+It does not touch games, anti-cheat software, Windows Defender or the registry. The optional Raw Accel step can install, update and load settings into the Raw Accel mouse driver. It installs nothing unless you say yes.
 
 If you restart without running Restore, paused services return to their normal startup behaviour, but the power plan stays on High performance. Run `Restore.cmd` to put it back.
 
@@ -61,30 +61,43 @@ In JSON, write `\\` for each `\` in a path, for example `"C:\\Games\\game.exe"`.
 
 ## Raw Accel (optional)
 
-[Raw Accel](https://github.com/RawAccelOfficial/rawaccel) is a separate mouse acceleration driver by other developers. It is not included here, and Game Mode works without it. If you do not use mouse acceleration, skip this section.
+[Raw Accel](https://github.com/RawAccelOfficial/rawaccel) is a separate mouse acceleration driver by other developers. Game Mode works without it. If you do not want mouse acceleration, say no and skip this section.
 
-If you already have Raw Accel 1.7 or newer, run **`RawAccel-Setup.cmd`**. The first `Start.cmd` also offers this. It asks for:
+Run **`RawAccel-Setup.cmd`**. The first `Start.cmd` also offers this.
+
+- **Already have Raw Accel 1.7 or newer?** Setup looks for it on your PC.
+- **Do not have it?** Setup can download the official version from GitHub and run its installer. Click Yes when Windows asks, press a key when the installer finishes, and restart the PC once. It goes in `%LOCALAPPDATA%\Programs\RawAccel`. To remove it, run `uninstaller.exe` there and restart.
+
+Then it asks for:
 
 1. Your mouse DPI
-2. Your game (Valorant, CS2 or Apex Legends, Overwatch 2, or another game)
+2. Your game: Valorant, CS2, Apex Legends, Overwatch 2, Marvel Rivals, Fortnite, Rainbow Six Siege, Call of Duty, or another game
 3. Your in-game sensitivity
 
-It works out how far you move the mouse for a full 360 turn and suggests a profile:
+Everything else is worked out for you. It calculates how far you move the mouse for a full 360 turn and builds a curve from that. Examples for Valorant:
 
-| 360 turn | Sens multiplier | Small, slow aim | Fast flicks |
+| 360 turn | Example | Slow aim | Fast flicks |
 |---|---|---|---|
-| Under 25 cm (fast) | 0.70 | 30% slower | Up to 5% faster |
-| 25 to 45 cm | 0.85 | 15% slower | Up to 28% faster |
-| Over 45 cm (slow) | 1.00 | Same | Up to 50% faster |
+| 10 cm | 1600 DPI, 0.82 | 58% of normal speed | Up to 105% |
+| 18 cm | 1600 DPI, 0.45 | 71% | Up to 105% |
+| 30 cm | 800 DPI, 0.54 | 84% | Up to 123% |
+| 50 cm | 800 DPI, 0.33 | 100% | Up to 143% |
+| 80 cm | 400 DPI, 0.41 | 100% | Up to 160% |
 
-These speeds are compared with not using Raw Accel.
+"Normal speed" means without Raw Accel.
 
-The curve is Natural with Gain on and a limit of 1.5. The offset and decay rate are scaled to your DPI. You can type your own multiplier instead.
+**Where the numbers come from**
 
-- This is a starting point, not a perfect setting. Aim is personal, so run the setup again to adjust it.
+- Typical turn distances: about 50 cm for Valorant and CS2 professionals, and about 37 cm for Apex Legends, calculated from published settings lists. Overwatch 2 and Marvel Rivals use 35 cm from weaker sources. The other games use 40 cm because no good data was found.
+- A [study by NVIDIA Research](https://arxiv.org/abs/2203.12050) found that 0.45 to 1.8 degrees per mm generally works best, which is 20 to 80 cm for a full turn.
+- How strongly the curve follows these numbers is this project's own choice. No study shows one best acceleration curve, so this is a sensible starting point and not a proven best setting.
+
+**Good to know**
+
+- The curve is Natural with Gain on, and it is scaled so it feels the same at any DPI.
 - Keep your DPI and in-game sensitivity the same after setup.
-- If you already have your own Raw Accel settings, you can choose to keep them.
-- Your Raw Accel `settings.json` is never edited. The gaming profile is saved separately.
+- If you already have your own Raw Accel settings, you can choose to keep them. Your `settings.json` is never edited.
+- For Rainbow Six Siege this assumes the default sensitivity multiplier (0.02).
 - Check that your game or tournament allows mouse acceleration software.
 
 ### Raw Accel updates
