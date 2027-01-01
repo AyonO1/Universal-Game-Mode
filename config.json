@@ -2,6 +2,7 @@
   "highPerformancePlan": true,
   "pauseServices": ["WSearch", "DoSvc"],
   "pauseWindowsUpdate": false,
+  "checkRawAccelUpdates": true,
   "launch": "",
   "launchArguments": "",
   "apps": [

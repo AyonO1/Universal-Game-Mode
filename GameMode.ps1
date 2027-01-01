@@ -8,18 +8,22 @@
   Status  : shows whether Game Mode is on. Changes nothing.
   SetupRawAccel : optional, for people who already use Raw Accel. Asks for mouse DPI and
             in-game sensitivity and makes a separate gaming profile from them.
-  It does not touch games, anti-cheat, drivers, Windows Defender or the registry.
+  UpdateRawAccel : optional. Checks the official Raw Accel page for a newer version and installs it
+            after you agree. Restore does the same check if Raw Accel is set up.
+  It does not touch games, anti-cheat, Windows Defender or the registry. The only driver it can
+  update is Raw Accel, and only if you already have it. That uses Raw Accel's own installer.
 .EXAMPLE
   .\GameMode.ps1 -Action Start -DryRun
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('Start','Restore','Status','SetupRawAccel','PauseServices','ResumeServices')][string]$Action = 'Start',
+  [ValidateSet('Start','Restore','Status','SetupRawAccel','UpdateRawAccel','PauseServices','ResumeServices')][string]$Action = 'Start',
   [string]$ConfigFile = '',   # default: config.json next to this script
   [string]$StateFile  = '',   # default: %LOCALAPPDATA%\UniversalGameMode\state.json
   [string]$Services   = '',   # internal: used by the elevated copy of this script
+  [string]$RawAccelPath = '',   # only for UpdateRawAccel: the folder that holds rawaccel.exe
   [switch]$DryRun,            # show what would happen, change nothing
-  [switch]$Yes                # do not ask before closing apps
+  [switch]$Yes                # do not ask before closing apps (Start) or updating (UpdateRawAccel)
 )
 
 # Set here, not in param(): Windows PowerShell 5.1 leaves $PSScriptRoot empty there.
@@ -226,6 +230,142 @@ function Invoke-RawAccelSetup {
   Say 'Do not change your DPI or in-game sensitivity. This is a starting point, so run setup again to adjust it.'
 }
 
+# ---------- Raw Accel updates (optional) ----------
+$RawAccelUpdateFile = Join-Path (Split-Path -Parent $StateFile) 'rawaccel-update.json'
+$RawAccelDriverFile = Join-Path $env:SystemRoot 'System32\drivers\rawaccel.sys'
+
+# GitHub's normal page sends you on to the newest version. Unlike the API it has no small hourly
+# limit, which people who share an internet address would often reach.
+function Get-RawAccelLatestTag {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $request = [Net.WebRequest]::Create('https://github.com/RawAccelOfficial/rawaccel/releases/latest')
+  $request.AllowAutoRedirect = $false; $request.Timeout = 8000; $request.UserAgent = 'UniversalGameMode'
+  $response = $request.GetResponse()
+  try { if ("$($response.Headers['Location'])" -match '/releases/tag/([^/]+)$') { $Matches[1] } } finally { $response.Close() }
+}
+
+function Get-RawAccelRelease {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  Invoke-RestMethod -Uri 'https://api.github.com/repos/RawAccelOfficial/rawaccel/releases/latest' -UserAgent 'UniversalGameMode' -TimeoutSec 8 -ErrorAction Stop
+}
+
+function ConvertTo-Version([string]$Text) { if ($Text -match '(\d+)\.(\d+)(?:\.(\d+))?') { [version]('{0}.{1}.{2}' -f $Matches[1], $Matches[2], [int]$Matches[3]) } }
+
+function Read-RawAccelUpdate { try { Get-Content -LiteralPath $RawAccelUpdateFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { $null } }
+
+function Save-RawAccelUpdate([string]$Folder, [string]$Installed, [string]$Skipped) {
+  $parent = Split-Path -Parent $RawAccelUpdateFile
+  if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force -ErrorAction Stop | Out-Null }
+  [pscustomobject]@{ folder = $Folder; installed = $Installed; skipped = $Skipped } | ConvertTo-Json | Set-Content -LiteralPath $RawAccelUpdateFile -Encoding UTF8 -ErrorAction Stop
+}
+
+function Test-RawAccelVersion([string]$Folder, [version]$Latest, $Saved) {
+  if ($Saved -and $Saved.folder -eq $Folder -and $Saved.installed -and (ConvertTo-Version $Saved.installed) -ge $Latest) { return $true }
+  $version = ConvertTo-Version (Get-Item -LiteralPath (Join-Path $Folder 'rawaccel.exe')).VersionInfo.FileVersion
+  [bool]($version -and $version -ge $Latest)
+}
+
+# Raw Accel 1.7.1 calls itself 1.7.0 inside, so the file date is compared with the release date too.
+function Test-RawAccelDate([string]$Folder, $Release) {
+  (Get-Item -LiteralPath (Join-Path $Folder 'rawaccel.exe')).LastWriteTimeUtc -gt ([datetime]$Release.published_at).ToUniversalTime().AddDays(-2)
+}
+function Test-SameFile([string]$A, [string]$B) {
+  (Test-Path -LiteralPath $A) -and (Test-Path -LiteralPath $B) -and (Get-FileHash -LiteralPath $A).Hash -eq (Get-FileHash -LiteralPath $B).Hash
+}
+
+# The official installer always says it finished, so the driver file itself is checked afterwards.
+function Install-RawAccelDriver([string]$Folder) {
+  $options = @{ FilePath = (Join-Path $Folder 'installer.exe'); WorkingDirectory = $Folder; Wait = $true; ErrorAction = 'Stop' }
+  if (-not (Test-Admin)) { $options.Verb = 'RunAs' }
+  Say '  The official Raw Accel installer will open. Click Yes, wait for it to finish, then press a key in its window.' Yellow
+  try { Start-Process @options } catch { Say '  Permission was not given.' Yellow; return $false }
+  Test-SameFile (Join-Path $Folder 'driver\rawaccel.sys') $RawAccelDriverFile
+}
+
+# Returns nothing. Any problem before the last step leaves the old version as it was.
+function Invoke-RawAccelUpdate([string]$Folder, [switch]$Manual, [switch]$NoQuestion) {
+  if (-not (Test-RawAccelDriver)) { if ($Manual) { Say 'Raw Accel is not installed on this PC.' Yellow }; return }
+  if (-not $Folder -or -not (Test-Path -LiteralPath (Join-Path $Folder 'rawaccel.exe'))) { if ($Manual) { Say 'rawaccel.exe was not found in that folder.' Yellow }; return }
+  $Folder = [IO.Path]::GetFullPath($Folder).TrimEnd('\')
+  $saved = Read-RawAccelUpdate
+  try { $tag = Get-RawAccelLatestTag } catch { Say 'Raw Accel: could not check for updates. Your version still works.' Yellow; return }
+  $latest = ConvertTo-Version $tag
+  if (-not $latest) { Say 'Raw Accel: the newest version number could not be read, so nothing was done.' Yellow; return }
+  if (Test-RawAccelVersion $Folder $latest $saved) { Say 'Raw Accel: you have the newest version.' Green; return }
+  if (-not $Manual -and $saved -and $saved.skipped -eq $tag) { return }
+  try { $release = Get-RawAccelRelease } catch { Say "Raw Accel: $latest is the newest version, but GitHub is busy. Try again in an hour." Yellow; return }
+  if ($release.tag_name -ne $tag) { Say 'Raw Accel: GitHub gave two different answers, so nothing was done. Try again later.' Yellow; return }
+  if (Test-RawAccelDate $Folder $release) { Save-RawAccelUpdate $Folder $tag ''; Say 'Raw Accel: you have the newest version.' Green; return }
+  Say ''; Say "Raw Accel $latest is available." Cyan
+  Say "  What is new: https://github.com/RawAccelOfficial/rawaccel/releases"
+  if ($DryRun) { Say '  Would offer to update it.' Yellow; return }
+  # Without a question, wait a week so a faulty release is noticed first.
+  if ($NoQuestion -and ([datetime]$release.published_at).ToUniversalTime() -gt [datetime]::UtcNow.AddDays(-7)) { Say '  It is less than 7 days old, so it will be installed later.' Yellow; return }
+  if (-not $NoQuestion -and (Read-Host '  Update it now? Do not do this just before a match. (Y/N)') -notmatch '^\s*y') {
+    Save-RawAccelUpdate $Folder "$($saved.installed)" $release.tag_name
+    Say '  Skipped. Run RawAccel-Update.cmd if you change your mind.'; return
+  }
+  if (Get-Process -Name rawaccel -ErrorAction SilentlyContinue) { Say '  Close the Raw Accel window first, then run RawAccel-Update.cmd.' Yellow; return }
+
+  $work = Join-Path (Split-Path -Parent $StateFile) ('rawaccel-download-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+  $backup = Join-Path (Split-Path -Parent $StateFile) ('rawaccel-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+  $driverChanged = $false; $replacing = $false
+  try {
+    # 1. download, and check it against the checksum GitHub publishes
+    $asset = @($release.assets | Where-Object { $_.name -match '^RawAccel_v[\d.]+\.zip$' })[0]
+    if (-not $asset -or $asset.browser_download_url -notlike 'https://github.com/RawAccelOfficial/rawaccel/releases/download/*') { throw 'the official download was not found' }
+    if ("$($asset.digest)" -notmatch '^sha256:([0-9a-fA-F]{64})$') { throw 'the download has no checksum to compare with' }
+    $expected = $Matches[1]
+    New-Item -ItemType Directory -Path $work -Force -ErrorAction Stop | Out-Null
+    $zip = Join-Path $work 'rawaccel.zip'
+    $ProgressPreference = 'SilentlyContinue'
+    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UserAgent 'UniversalGameMode' -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'the download is damaged or was changed' }
+    Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $work 'files') -ErrorAction Stop
+    $exe = @(Get-ChildItem -LiteralPath (Join-Path $work 'files') -Recurse -Filter rawaccel.exe)[0]
+    if (-not $exe) { throw 'the download does not contain rawaccel.exe' }
+    $new = $exe.DirectoryName; $driver = Join-Path $new 'driver\rawaccel.sys'
+    foreach ($f in 'writer.exe', 'installer.exe', 'driver\rawaccel.sys') { if (-not (Test-Path -LiteralPath (Join-Path $new $f))) { throw "the download does not contain $f" } }
+    $signature = Get-AuthenticodeSignature -LiteralPath $driver
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'the driver is not signed by Microsoft' }
+    Say '  Downloaded and checked.' Green
+
+    # 2. the driver, only if it is different
+    if (-not (Test-SameFile $driver $RawAccelDriverFile)) {
+      if (-not (Install-RawAccelDriver $new)) { throw 'the driver was not installed' }
+      $driverChanged = $true; Say '  Driver installed.' Green
+    }
+
+    # 3. the program files. The folder, your settings and your own files stay.
+    New-Item -ItemType Directory -Path $backup -Force -ErrorAction Stop | Out-Null
+    Copy-Item -Path (Join-Path ([Management.Automation.WildcardPattern]::Escape($Folder)) '*') -Destination $backup -Recurse -Force -ErrorAction Stop
+    $replacing = $true
+    Get-ChildItem -LiteralPath $new -Force | Where-Object Name -ne 'settings.json' | Copy-Item -Destination $Folder -Recurse -Force -ErrorAction Stop
+    $settings = Join-Path $Folder 'settings.json'
+    if (-not $driverChanged -and (Test-Path -LiteralPath $settings) -and -not (Invoke-RawAccel $Folder $settings)) { throw 'the new version did not accept your settings' }
+    Save-RawAccelUpdate $Folder $release.tag_name ''
+    Say "  Raw Accel was updated to $latest. Your settings were kept." Green
+    if ($driverChanged) { Say '  RESTART THE PC before you play. Raw Accel may not work until then.' Yellow }
+    Say '  If you use a gaming profile, run RawAccel-Setup.cmd again.'
+    Say "  Your old version is saved in: $backup"
+  } catch {
+    Say "  Update stopped: $($_.Exception.Message)." Red
+    if ($replacing) {
+      # One stuck file must not stop the others, and files that are still the old ones are skipped.
+      $failed = 0
+      foreach ($old in Get-ChildItem -LiteralPath $backup -Recurse -File -Force) {
+        $target = $Folder + $old.FullName.Substring($backup.Length)
+        if (-not (Test-SameFile $old.FullName $target)) { try { Copy-Item -LiteralPath $old.FullName -Destination $target -Force -ErrorAction Stop } catch { $failed++ } }
+      }
+      if ($failed) { Say "  $failed file(s) could not be put back. Copy them by hand from: $backup" Red } else { Say '  Your old version was put back.' Yellow }
+      if (-not $driverChanged -and (Test-Path -LiteralPath (Join-Path $Folder 'settings.json'))) { [void](Invoke-RawAccel $Folder (Join-Path $Folder 'settings.json')) }
+    } elseif (-not $driverChanged) { Say '  Nothing was changed.' }
+    if ($driverChanged) { Say '  The new driver is installed but the program is not. Run RawAccel-Update.cmd again before you restart.' Red }
+  } finally {
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+  }
+}
+
 function Read-State {
   if (-not (Test-Path -LiteralPath $StateFile)) { return $null }
   Get-Content -LiteralPath $StateFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -271,6 +411,17 @@ Say '=========== UNIVERSAL GAME MODE ===========' Cyan
 # ==================== RAW ACCEL SETUP ====================
 if ($Action -eq 'SetupRawAccel') {
   try { Invoke-RawAccelSetup; exit 0 } catch { Say "Setup stopped: $($_.Exception.Message)" Red; Say 'Nothing was changed.'; exit 1 }
+}
+
+# ==================== RAW ACCEL UPDATE ====================
+if ($Action -eq 'UpdateRawAccel') {
+  if (-not $RawAccelPath) { $RawAccelPath = "$((Read-RawAccelSetup).folder)" }
+  if (-not $RawAccelPath -and (Test-RawAccelDriver) -and -not $Yes) {
+    $text = "$(Read-Host 'Drag rawaccel.exe into this window and press Enter')".Trim().Trim('&').Trim().Trim('"', "'")
+    if ($text) { $RawAccelPath = if (Test-Path -LiteralPath $text -PathType Leaf) { Split-Path -Parent $text } else { $text } }
+  }
+  Invoke-RawAccelUpdate $RawAccelPath -Manual -NoQuestion:$Yes
+  exit 0
 }
 
 # ==================== STATUS ====================
@@ -333,6 +484,11 @@ if ($Action -eq 'Restore') {
   }
   Remove-Item -LiteralPath $StateFile
   Say 'Everything was restored.' Green
+  # After playing is the safe moment for this, because a driver update needs a restart.
+  $rawSetup = Read-RawAccelSetup
+  $updates = $true
+  try { $updates = (Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).checkRawAccelUpdates -ne $false } catch { $updates = $false }
+  if ($updates -and -not $Yes -and $rawSetup -and $rawSetup.enabled -eq $true) { Invoke-RawAccelUpdate $rawSetup.folder }
   exit 0
 }
 

@@ -4,7 +4,7 @@ A small "before gaming" script for Windows 10 and 11. It closes background apps,
 
 It is plain PowerShell, with nothing to install and nothing running in the background.
 
-> **v0.9.4 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
+> **v0.9.5 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
 
 ## How to use
 
@@ -26,7 +26,7 @@ SmartScreen may warn you because the files came from the internet. Read the scri
 | Services | Pauses Windows Search and Delivery Optimization | Starts the ones it paused |
 | Raw Accel (optional) | Applies your gaming profile | Applies your normal Raw Accel settings |
 
-It does not touch games, anti-cheat software, Windows Defender or the registry. It installs no drivers. If you set up the optional Raw Accel step, it loads settings into the Raw Accel driver you already have.
+It does not touch games, anti-cheat software, Windows Defender or the registry. If you set up the optional Raw Accel step, it loads settings into the Raw Accel driver you already have, and can update Raw Accel if you agree. It never installs Raw Accel on a PC that does not have it.
 
 If you restart without running Restore, paused services return to their normal startup behaviour, but the power plan stays on High performance. Run `Restore.cmd` to put it back.
 
@@ -43,6 +43,7 @@ Edit `config.json` in Notepad.
 | `highPerformancePlan` | `true` or `false` |
 | `pauseServices` | Any of `WSearch`, `DoSvc`, `Spooler` (printing). Other names are ignored |
 | `pauseWindowsUpdate` | `false` by default. If `true`, it is still skipped while an update is installing or waiting for a restart |
+| `checkRawAccelUpdates` | `true` by default. Only used if you set up Raw Accel |
 | `launch` | Optional game to start afterwards: a program path or a link such as `steam://rungameid/730` |
 | `launchArguments` | Optional arguments for `launch` |
 | `apps` | The apps to close |
@@ -86,6 +87,19 @@ The curve is Natural with Gain on and a limit of 1.5. The offset and decay rate 
 - Your Raw Accel `settings.json` is never edited. The gaming profile is saved separately.
 - Check that your game or tournament allows mouse acceleration software.
 
+### Raw Accel updates
+
+If you set up Raw Accel, `Restore.cmd` checks the official Raw Accel page on GitHub for a newer version. You can also run **`RawAccel-Update.cmd`** at any time. It asks before it updates anything, and if you say no it does not ask again for that version.
+
+If you agree, it:
+
+1. Downloads the official ZIP and compares it with the checksum GitHub publishes.
+2. Checks that the driver is signed by Microsoft.
+3. Runs Raw Accel's own installer, only if the driver changed. You then need to restart the PC.
+4. Replaces the program files in the same folder and keeps your settings.
+
+Your old version is saved first. If a step fails, the program files are put back. The check contacts GitHub and sends no personal information. To turn it off, set `checkRawAccelUpdates` to `false`.
+
 ## Processor limit
 
 Some PCs have a power plan that limits the processor to 99%, which turns Turbo Boost off. `Start.cmd` warns you if it finds this. It does not change it, because some people set a limit on purpose to keep a laptop cool.
@@ -106,6 +120,7 @@ powershell -ExecutionPolicy Bypass -File .\GameMode.ps1 -Action Start -DryRun
 powershell -ExecutionPolicy Bypass -File .\GameMode.ps1 -Action Start -Yes
 powershell -ExecutionPolicy Bypass -File .\GameMode.ps1 -Action Restore
 powershell -ExecutionPolicy Bypass -File .\GameMode.ps1 -Action Status
+powershell -ExecutionPolicy Bypass -File .\GameMode.ps1 -Action UpdateRawAccel
 ```
 
 The previous settings are saved in `%LOCALAPPDATA%\UniversalGameMode\state.json` until you restore them.
