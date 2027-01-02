@@ -4,7 +4,7 @@ A small "before gaming" script for Windows 10 and 11. It closes background apps,
 
 It is plain PowerShell, with nothing to install and nothing running in the background.
 
-> **v0.9.7 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
+> **v0.9.8 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
 
 ## How to use
 
@@ -30,7 +30,9 @@ SmartScreen may warn you because the files came from the internet. Read the scri
 
 It does not touch games, anti-cheat software, Windows Defender or the registry. The optional Raw Accel step can install, update and load settings into the Raw Accel mouse driver. It installs nothing unless you say yes.
 
-If you restart without turning it off, paused services return to their normal startup behaviour, but the power plan stays on High performance. Open `Game Mode.cmd` and turn it off to put it back.
+Restarting the PC also ends Game Mode, because paused services return to their normal startup behaviour. Only the power plan stays on High performance. If that is left over, the menu still says ON, and turning it off puts your old plan back.
+
+Windows can start a paused service again by itself, for example when you use search. Game Mode does not stay running to block this, but the menu shows it and lets you pause the service again.
 
 ## Will it give me more FPS?
 

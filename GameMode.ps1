@@ -11,6 +11,7 @@
             in-game sensitivity and makes a separate gaming profile from them.
   UpdateRawAccel : optional. Checks the official Raw Accel page for a newer version and installs it
             after you agree. Restore does the same check if Raw Accel is set up.
+  PauseAgain : pauses services again that Windows started while Game Mode was on.
   It does not touch games, anti-cheat, Windows Defender or the registry. The only driver it can
   install or update is Raw Accel, only if you say yes, with Raw Accel's own installer.
 .EXAMPLE
@@ -18,7 +19,7 @@
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('Menu','Start','Restore','Status','SetupRawAccel','UpdateRawAccel','PauseServices','ResumeServices')][string]$Action = 'Start',
+  [ValidateSet('Menu','Start','Restore','Status','SetupRawAccel','UpdateRawAccel','PauseAgain','PauseServices','ResumeServices')][string]$Action = 'Start',
   [string]$ConfigFile = '',   # default: config.json next to this script
   [string]$StateFile  = '',   # default: %LOCALAPPDATA%\UniversalGameMode\state.json
   [string]$Services   = '',   # internal: used by the elevated copy of this script
@@ -467,6 +468,29 @@ function Invoke-RawAccelUpdate([string]$Folder, [switch]$Manual, [switch]$NoQues
   }
 }
 
+function Get-BootTime { (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime() }
+
+function Test-Restarted($Saved) {
+  $boot = Get-BootTime
+  # a few minutes of room, because Windows can correct its clock while it runs
+  if ($Saved.bootTime) { return [math]::Abs((([datetime]$Saved.bootTime).ToUniversalTime() - $boot).TotalMinutes) -gt 5 }
+  if ($Saved.startedAt) { return ([datetime]$Saved.startedAt).ToUniversalTime().AddMinutes(1) -lt $boot }
+  $false
+}
+
+# What is still changed right now, or nothing if Game Mode is off. A restart brings paused services and
+# Raw Accel back by itself, but the power plan stays until it is restored. Changes nothing.
+function Get-CurrentState {
+  $saved = Read-State
+  if (-not $saved -or -not (Test-Restarted $saved)) { return $saved }
+  $plan = if ($saved.previousPowerPlan -and (Get-PowerPlan) -eq $HighPerformance) { $saved.previousPowerPlan } else { '' }
+  $stopped = @($saved.pausedServices | Where-Object { $_ -and $AllowedServices.Contains($_) } | Where-Object {
+    $service = Get-Service -Name $_ -ErrorAction SilentlyContinue
+    $service -and $service.Status -ne 'Running' -and $service.StartType -eq 'Automatic' })
+  if (-not $plan -and -not $stopped.Count) { return $null }
+  [pscustomobject]@{ startedAt = $saved.startedAt; previousPowerPlan = $plan; pausedServices = $stopped; rawAccelFolder = ''; restarted = $true }
+}
+
 function Read-State {
   if (-not (Test-Path -LiteralPath $StateFile)) { return $null }
   Get-Content -LiteralPath $StateFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -475,7 +499,7 @@ function Read-State {
 function Save-State([string]$Plan, [string[]]$Paused, [string]$StartedAt) {
   $folder = Split-Path -Parent $StateFile
   if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null }
-  [pscustomobject]@{ startedAt = $StartedAt; previousPowerPlan = $Plan; pausedServices = @($Paused | Where-Object { $_ }); rawAccelFolder = $script:rawAccelFolder } |
+  [pscustomobject]@{ startedAt = $StartedAt; bootTime = (Get-BootTime).ToString('o'); previousPowerPlan = $Plan; pausedServices = @($Paused | Where-Object { $_ }); rawAccelFolder = $script:rawAccelFolder } |
     ConvertTo-Json | Set-Content -LiteralPath $StateFile -Encoding UTF8 -ErrorAction Stop
 }
 
@@ -540,16 +564,24 @@ function Show-Menu {
     } catch { Write-Verbose $_ }
   }
   for ($turn = 0; $turn -lt 50; $turn++) {
-    $on = Test-Path -LiteralPath $StateFile
+    # A file that cannot be read counts as ON, so turning it off explains the problem.
+    try { $now = Get-CurrentState; $on = [bool]$now } catch { $now = $null; $on = $true }
+    $back = @(Get-RunningService @($now.pausedServices))
     Say ''; Say '=========== UNIVERSAL GAME MODE ===========' Cyan
-    if ($on) { Say ' Game Mode is ON' Green; Say ''; Say ' Press Enter = Turn OFF (after playing)' White }
-    else { Say ' Game Mode is OFF'; Say ''; Say ' Press Enter = Turn ON (before playing)' White }
+    if ($on) {
+      Say ' Game Mode is ON' Green
+      if ($now.restarted) { Say ' You restarted the PC, but some changes are left. Turn it OFF to undo them.' Yellow }
+      foreach ($name in $back) { Say " Windows started this again: $($AllowedServices[$name])" Yellow }
+      Say ''; Say ' Press Enter = Turn OFF (after playing)' White
+    }
+    else { Say ' Game Mode is OFF'; if (Test-Path -LiteralPath $StateFile) { Say ' (Restarting the PC turned it off.)' }; Say ''; Say ' Press Enter = Turn ON (before playing)' White }
     Say ''
     Say ' 2 = Mouse settings (Raw Accel, optional)'
     Say ' 3 = Preview (shows what it would do, changes nothing)'
     Say ' 4 = Check for Raw Accel updates'
     Say ' 5 = Put a shortcut on the desktop'
     Say ' 6 = Exit'
+    if ($back.Count) { Say ' 7 = Pause those services again' }
     Say ''
     switch ("$(Read-Host ' Your choice')".Trim()) {
       { $_ -eq '' -or $_ -eq '1' } {
@@ -561,6 +593,7 @@ function Show-Menu {
       '4' { Invoke-MenuAction 'UpdateRawAccel' }
       '5' { New-GameModeShortcut }
       '6' { return }
+      '7' { if ($back.Count) { Invoke-MenuAction 'PauseAgain' } else { Say ' Press Enter, or type a number from 2 to 6.' Yellow } }
       default { Say ' Press Enter, or type a number from 2 to 6.' Yellow }
     }
   }
@@ -568,7 +601,7 @@ function Show-Menu {
 
 if ($Action -eq 'Menu') { Show-Menu; exit 0 }
 
-try { $state = Read-State }
+try { $state = Get-CurrentState }
 catch { Say "The saved state file cannot be read: $StateFile" Red; Say 'Check it, or delete it and set your power plan by hand.'; exit 1 }
 
 Say ''
@@ -586,10 +619,24 @@ if ($Action -eq 'UpdateRawAccel') {
   exit 0
 }
 
+# ==================== PAUSE AGAIN ====================
+if ($Action -eq 'PauseAgain') {
+  $back = @(Get-RunningService @($state.pausedServices | Where-Object { $_ -and $AllowedServices.Contains($_) }))
+  if (-not $back.Count) { Say 'Nothing to pause again.' Green; exit 0 }
+  if ($DryRun) { Say "Would pause again: $($back -join ', ')" Yellow; exit 0 }
+  [void](Invoke-ServiceAction 'PauseServices' $back)
+  $running = @(Get-RunningService $back)
+  foreach ($name in $back) { if ($running -contains $name) { Say "Still running: $($AllowedServices[$name])" Yellow } else { Say "Paused again: $($AllowedServices[$name])" Green } }
+  exit 0
+}
+
 # ==================== STATUS ====================
 if ($Action -eq 'Status') {
   if ($state) {
     Say "Game Mode is ON since $($state.startedAt)" Green
+    if ($state.restarted) { Say '  You restarted the PC since then, so only the changes below are left.' }
+    $back = @(Get-RunningService $state.pausedServices)
+    if ($back.Count) { Say "  Started again by Windows: $($back -join ', ')" Yellow }
     if ($state.previousPowerPlan) { Say "  Power plan to restore: $($state.previousPowerPlan)" }
     if (@($state.pausedServices).Count) { Say "  Services to restore: $(@($state.pausedServices) -join ', ')" }
     if ($state.rawAccelFolder) { Say '  Raw Accel: gaming profile is active' }
@@ -599,7 +646,10 @@ if ($Action -eq 'Status') {
 
 # ==================== RESTORE ====================
 if ($Action -eq 'Restore') {
-  if (-not $state) { Say 'Nothing to restore. Game Mode is not on.'; exit 0 }
+  if (-not $state) {
+    if (-not $DryRun -and (Test-Path -LiteralPath $StateFile)) { Remove-Item -LiteralPath $StateFile }   # left over from before a restart
+    Say 'Nothing to restore. Game Mode is not on.'; exit 0
+  }
   $planLeft = ''; $servicesLeft = @()
 
   if ($state.previousPowerPlan) {
@@ -753,8 +803,7 @@ else {
     else { $paused += $s; Say "  Paused: $($AllowedServices[$s])" Green }
   }
   $paused = @($paused | Select-Object -Unique)
-  if ($oldPlan -or $paused.Count -or $script:rawAccelFolder) { Save-State $oldPlan $paused $startedAt }
-  elseif (Test-Path -LiteralPath $StateFile) { Remove-Item -LiteralPath $StateFile }
+  Save-State $oldPlan $paused $startedAt
 }
 
 # ---------- 4. Raw Accel (optional) ----------
@@ -779,6 +828,7 @@ else {
 
 Say ''
 if ($DryRun) { Say 'Dry run finished. Nothing was changed.' Yellow; exit 0 }
+Save-State $oldPlan $paused $startedAt   # remembers that it is on, even if nothing had to change
 Say "Free RAM: $ramBefore -> $(Get-FreeRam)" Cyan
 if ($config.launch) {
   try {
