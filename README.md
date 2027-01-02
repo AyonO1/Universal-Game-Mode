@@ -12,7 +12,7 @@ A free app for Windows 10 and 11. It closes the background apps you choose, swit
 - **You stay in control.** It shows which apps it will close and asks first.
 - **Open source.** No account, no ads and no tracking.
 
-> **v0.9.9 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
+> **v0.10.0 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
 
 ## How to use
 
@@ -81,7 +81,7 @@ Open the **Mouse** page.
 ![The Mouse page](assets/screenshot-mouse.png)
 
 - **Already have Raw Accel 1.7 or newer?** Setup looks for it on your PC.
-- **Do not have it?** Press **Install Raw Accel**. A separate window downloads the official version from GitHub and runs its installer. Click Yes when Windows asks, press a key when the installer finishes, and restart the PC once. It goes in `%LOCALAPPDATA%\Programs\RawAccel`. To remove it, run `uninstaller.exe` there and restart.
+- **Do not have it?** Press **Install Raw Accel**. The app downloads the official version from GitHub, checks it and opens its installer. Click Yes when Windows asks, press a key when the installer finishes, and restart the PC once. It goes in `%LOCALAPPDATA%\Programs\RawAccel`. To remove it, run `uninstaller.exe` there and restart. If you install it again later, the old folder is kept under another name.
 
 Then it asks for:
 

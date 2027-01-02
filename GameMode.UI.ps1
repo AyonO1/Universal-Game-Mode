@@ -114,7 +114,8 @@ $UiFile = Join-Path (Split-Path -Parent $StateFile) 'ui.json'   # remembers whic
       <ScrollViewer x:Name="PageMouse" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"><StackPanel Margin="0,0,6,0">
         <TextBlock Style="{StaticResource H1}" Text="Mouse settings"/>
         <TextBlock Style="{StaticResource Sub}" Margin="0,5,0,16" Text="Optional. Uses Raw Accel, a free mouse acceleration driver by other developers, to make slow aim steadier and fast flicks easier. Some games or tournaments may not allow it."/>
-        <Border x:Name="CardInstall" Style="{StaticResource Card}" Visibility="Collapsed"><StackPanel><TextBlock FontWeight="SemiBold" Text="Raw Accel is not installed"/><TextBlock Style="{StaticResource Sub}" Margin="0,5,0,14" Text="Game Mode works fine without it. If you want it, a separate window downloads the official version, checks it and runs its installer. You need to restart the PC once."/><Button x:Name="BtnInstall" Style="{StaticResource Primary}" HorizontalAlignment="Left" Content="Install Raw Accel"/></StackPanel></Border>
+        <Border x:Name="CardInstall" Style="{StaticResource Card}" Visibility="Collapsed"><StackPanel><TextBlock FontWeight="SemiBold" Text="Raw Accel is not installed"/><TextBlock Style="{StaticResource Sub}" Margin="0,5,0,14" Text="Game Mode works fine without it. If you want it, this downloads the official version, checks it and runs its installer. You need to restart the PC once."/><Button x:Name="BtnInstall" Style="{StaticResource Primary}" HorizontalAlignment="Left" Content="Install Raw Accel"/></StackPanel></Border>
+        <Border x:Name="CardRestart" Background="#2A2314" BorderBrush="#5C4A1E" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,14" Visibility="Collapsed"><DockPanel><Button x:Name="BtnRestart" DockPanel.Dock="Right" Margin="12,0,0,0" Padding="12,6" Content="Restart PC"/><TextBlock Foreground="{StaticResource Warn}" TextWrapping="Wrap" VerticalAlignment="Center" Text="Raw Accel is installed, but it starts working only after you restart the PC. You can fill in your settings first."/></DockPanel></Border>
         <Border x:Name="CardMouse" Style="{StaticResource Card}"><StackPanel>
           <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition Width="1.4*"/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
             <StackPanel><TextBlock Style="{StaticResource Label}" Text="Mouse DPI"/><TextBox x:Name="InDpi" AutomationProperties.Name="Mouse DPI"/></StackPanel>
@@ -130,6 +131,7 @@ $UiFile = Join-Path (Split-Path -Parent $StateFile) 'ui.json'   # remembers whic
           <TextBlock x:Name="TxtMouseNote" Style="{StaticResource Sub}" Margin="0,10,0,0"/>
           <WrapPanel Margin="0,16,0,0"><Button x:Name="BtnMouseSave" Style="{StaticResource Primary}" Content="Use these settings" Margin="0,0,10,0"/><Button x:Name="BtnMouseOwn" Content="Keep my own Raw Accel settings" Margin="0,0,10,0"/><Button x:Name="BtnMouseOff" Content="Turn off"/></WrapPanel>
         </StackPanel></Border>
+        <ProgressBar x:Name="BusyMouse" IsIndeterminate="True" Height="3" Margin="2,16,0,0" Foreground="{StaticResource Accent}" Background="#222B36" BorderThickness="0" Visibility="Collapsed"/>
         <TextBlock x:Name="TxtMouseResult" TextWrapping="Wrap" Margin="2,14,0,0"/>
       </StackPanel></ScrollViewer>
 
@@ -167,7 +169,8 @@ $iconFile = Join-Path $PSScriptRoot 'assets\icon.ico'; $logoFile = Join-Path $PS
 if (Test-Path -LiteralPath $iconFile) { $Window.Icon = [Windows.Media.Imaging.BitmapFrame]::Create((New-Object Uri $iconFile)) }
 if (Test-Path -LiteralPath $logoFile) { $Ui.Logo.Source = [Windows.Media.Imaging.BitmapFrame]::Create((New-Object Uri $logoFile)) }
 $Ui.TxtVersion.Text = "Version $Version beta"
-$script:isOn = $false; $script:job = $null; $script:dialog = @(); $script:filling = $false; $script:confirmed = ''
+$script:isOn = $false; $script:job = $null; $script:dialog = @(); $script:filling = $false; $script:programMissing = $false
+$JobButtons = 'BtnPower', 'BtnNotice', 'BtnInstall', 'BtnRestart', 'BtnMouseSave', 'BtnMouseOwn', 'BtnMouseOff', 'BtnPreview', 'BtnRawUpdate'
 
 function Show-Part($Element, [bool]$Visible) { $Element.Visibility = if ($Visible) { 'Visible' } else { 'Collapsed' } }
 function New-Brush([string]$Color) { [Windows.Media.BrushConverter]::new().ConvertFromString($Color) }
@@ -185,22 +188,30 @@ function Close-Question([int]$Number) {
 }
 
 # ---------- running GameMode.ps1 ----------
-function Start-Engine([string]$Arguments, [scriptblock]$Done) {
+function Start-Engine([string]$Arguments, [scriptblock]$Done, [scriptblock]$Progress) {
   if ($script:job) { return }
   $info = New-Object Diagnostics.ProcessStartInfo $PowerShellExe
   $info.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$Engine`" -ConfigFile `"$ConfigFile`" -StateFile `"$StateFile`" $Arguments"
   $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardInput = $true
   $process = [Diagnostics.Process]::Start($info); $process.StandardInput.Close()
-  $script:job = @{ Process = $process; Output = $process.StandardOutput.ReadToEndAsync(); Done = $Done }
-  foreach ($n in 'BtnPower', 'BtnNotice', 'BtnMouseSave', 'BtnMouseOwn', 'BtnMouseOff', 'BtnPreview', 'BtnRawUpdate') { $Ui[$n].IsEnabled = $false }
-  $Ui.Busy.Visibility = 'Visible'; $jobTimer.Start()
+  $script:job = @{ Process = $process; Next = $process.StandardOutput.ReadLineAsync(); Lines = @(); Ended = $false; Done = $Done; Progress = $Progress }
+  foreach ($n in $JobButtons) { $Ui[$n].IsEnabled = $false }
+  $Ui.Busy.Visibility = 'Visible'; Show-Part $Ui.BusyMouse $true; $jobTimer.Start()
 }
 function Complete-Engine {
-  if (-not $script:job.Process.HasExited -or -not $script:job.Output.IsCompleted) { return }
+  # Lines are read as they arrive, so long steps can show what they are doing.
+  while (-not $script:job.Ended -and $script:job.Next.IsCompleted) {
+    $line = $script:job.Next.Result
+    if ($null -eq $line) { $script:job.Ended = $true; break }
+    $script:job.Next = $script:job.Process.StandardOutput.ReadLineAsync(); $line = $line.Trim()
+    if (-not $line -or $line -match '^(===|DRY RUN)' -or $line -eq 'Windows will ask for permission. Click Yes.') { continue }
+    $script:job.Lines += $line; if ($script:job.Progress) { & $script:job.Progress $line }
+  }
+  if (-not $script:job.Ended -or -not $script:job.Process.HasExited) { return }
   $jobTimer.Stop(); $finished = $script:job; $script:job = $null
-  foreach ($n in 'BtnPower', 'BtnNotice', 'BtnMouseSave', 'BtnMouseOwn', 'BtnMouseOff', 'BtnPreview', 'BtnRawUpdate') { $Ui[$n].IsEnabled = $true }
-  $Ui.Busy.Visibility = 'Hidden'
-  $lines = @($finished.Output.Result -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^(===|DRY RUN)' -and $_ -ne 'Windows will ask for permission. Click Yes.' })
+  foreach ($n in $JobButtons) { $Ui[$n].IsEnabled = $true }
+  $Ui.Busy.Visibility = 'Hidden'; Show-Part $Ui.BusyMouse $false
+  $lines = @($finished.Lines)
   & $finished.Done $lines $finished.Process.ExitCode
 }
 function Open-Console([string]$Arguments) {
@@ -279,10 +290,36 @@ function Test-RawAccelUpdate {
   $setup = Read-RawAccelSetup
   try { if ((Get-ConfigFileData).checkRawAccelUpdates -eq $false) { return } } catch { return }
   if (-not $setup -or $setup.enabled -ne $true -or -not (Test-RawAccelDriver)) { return }
-  Start-Engine "-Action UpdateRawAccel -DryRun -RawAccelPath `"$($setup.folder)`"" { param($l) if ("$l" -match 'Raw Accel ([\d.]+) is available') { Set-Notice "Raw Accel $($Matches[1]) is available." 'Update' { Open-Console '-Action UpdateRawAccel' } } }
+  Start-Engine "-Action UpdateRawAccel -DryRun -RawAccelPath `"$($setup.folder)`"" { param($l) if ("$l" -match 'Raw Accel ([\d.]+) is available') { Set-Notice "Raw Accel $($Matches[1]) is available." 'Update' { Show-UpdateQuestion $script:newVersion }; $script:newVersion = $Matches[1] } }
+}
+
+function Show-UpdateQuestion([string]$NewVersion) {
+  Show-Question "Update Raw Accel to $NewVersion?" "It downloads the official version from GitHub, checks it and keeps your settings. Your old version is saved.`n`nDo not do this just before a match, because you may need to restart the PC." @(
+    @{ Text = 'Update'; Action = { $Ui.NavSettings.IsChecked = $true; Show-Tool 'Starting...'; Start-Engine '-Action UpdateRawAccel -Yes -Now' { param($l) Show-Tool ($l -join "`n"); Update-Status } { param($line) Show-Tool $line } } }, @{ Text = 'Not now'; Action = $null })
+}
+function Find-Update {
+  Show-Tool 'Checking...'
+  Start-Engine '-Action UpdateRawAccel -DryRun' { param($l) if ("$l" -match 'Raw Accel ([\d.]+) is available') { Show-Tool "Raw Accel $($Matches[1]) is available."; Show-UpdateQuestion $Matches[1] } else { Show-Tool ($l -join "`n") } }
 }
 
 # ---------- mouse ----------
+function Restart-Pc { Start-Process (Join-Path $env:SystemRoot 'System32\shutdown.exe') '/r /t 0' -WindowStyle Hidden }
+function Show-RestartQuestion([string]$Title) {
+  Show-Question $Title 'Save your work in other apps first. Raw Accel starts working after the restart.' @(@{ Text = 'Restart now'; Action = { Restart-Pc } }, @{ Text = 'Later'; Action = $null })
+}
+function Install-FromApp {
+  $Ui.TxtMouseResult.Text = 'Starting...'
+  Start-Engine '-Action InstallRawAccel -Yes' { param($l, $code)
+    if ($code) {
+      $reason = "$(@($l | Where-Object { $_ -match 'not installed:|not supported' })[0])"; if (-not $reason) { $reason = 'Raw Accel was not installed.' }
+      $Ui.TxtMouseResult.Text = "$reason Nothing else was changed."
+      if ($reason -match 'runtime is missing') {
+        Show-Question 'One Microsoft file is missing' "Raw Accel needs the free Visual C++ runtime from Microsoft. Download and install it, then press Install Raw Accel again." @(@{ Text = 'Get it from Microsoft'; Action = { Start-Process 'https://aka.ms/vs/17/release/vc_redist.x64.exe' } }, @{ Text = 'Close'; Action = $null })
+      }
+    } else { $script:programMissing = $false; $Ui.TxtMouseResult.Text = 'Raw Accel is installed. Now enter your DPI, game and sensitivity above.' }
+    Update-MousePage
+  } { param($line) $Ui.TxtMouseResult.Text = $line }
+}
 function Read-Box($Box) { $n = 0.0; if ([double]::TryParse($Box.Text.Trim().Replace(',', '.'), 'Float', [Globalization.CultureInfo]::InvariantCulture, [ref]$n)) { $n } else { 0 } }
 function Update-MousePreview {
   if ($script:filling) { return }
@@ -298,7 +335,7 @@ function Update-MousePreview {
   $Ui.TxtMouseNote.Text = if ($cm -lt 5 -or $cm -gt 150) { 'This is very unusual. Please check your numbers for a typing mistake.' } elseif ($other) { 'Compared with your normal speed. A starting point, not a proven best setting.' } else { "Compared with your normal speed. Professionals typically use about $typical cm for a full turn." }
 }
 function Update-MousePage {
-  $installed = Test-RawAccelDriver; Show-Part $Ui.CardInstall (-not $installed); Show-Part $Ui.CardMouse $installed
+  $installed = (Test-RawAccelDriver) -and -not $script:programMissing; Show-Part $Ui.CardRestart ($installed -and -not (Test-RawAccelRunning)); Show-Part $Ui.CardInstall (-not $installed); Show-Part $Ui.CardMouse $installed
   $Ui.BtnMouseOff.IsEnabled = (Read-RawAccelSetup).enabled -eq $true; Update-MousePreview
 }
 function Save-Mouse([string]$Choice) {
@@ -309,10 +346,12 @@ function Save-Mouse([string]$Choice) {
   }
   $Ui.TxtMouseResult.Text = 'Saving...'
   Start-Engine $arguments { param($l, $code)
+    if ($code -and "$l" -match 'Raw Accel is not installed') { $script:programMissing = $true; $Ui.TxtMouseResult.Text = 'The Raw Accel program was not found. Install it again to continue.'; Update-MousePage; return }
     $extra = if ($script:isOn) { ' Turn Game Mode off and on again to use it.' } else { ' It is used the next time you turn Game Mode on.' }
     $setup = Read-RawAccelSetup
     $Ui.TxtMouseResult.Text = if ($code) { "$l" } elseif ($setup.enabled -ne $true) { 'Mouse settings are off.' } elseif ($setup.mode -eq 'existing') { "Saved. Game Mode uses your own Raw Accel settings.$extra" } else { "Saved for $($setup.game).$extra$(if (-not (Test-RawAccelRunning)) { ' Restart the PC first.' })" }
     Update-Status; Update-MousePage
+    if (-not $code -and $setup.enabled -eq $true -and -not (Test-RawAccelRunning)) { Show-RestartQuestion 'Settings saved. Restart the PC now?' }
   }
 }
 
@@ -364,14 +403,16 @@ $Ui.InDpi.Add_TextChanged({ Update-MousePreview }); $Ui.InSens.Add_TextChanged({
 $Ui.BtnMouseSave.Add_Click({
   if ($script:turn -lt 5 -or $script:turn -gt 150) { Show-Question 'Are these numbers right?' ('They mean {0:N1} cm of mouse movement for a full turn, which is very unusual.' -f $script:turn) @(@{ Text = 'Yes, use them'; Action = { Save-Mouse 'profile' } }, @{ Text = 'Go back'; Action = $null }) }
   else { Save-Mouse 'profile' } })
-$Ui.BtnMouseOwn.Add_Click({ Save-Mouse 'existing' }); $Ui.BtnMouseOff.Add_Click({ Save-Mouse 'off' }); $Ui.BtnInstall.Add_Click({ Open-Console '-Action SetupRawAccel' })
+$Ui.BtnMouseOwn.Add_Click({ Save-Mouse 'existing' }); $Ui.BtnMouseOff.Add_Click({ Save-Mouse 'off' }); $Ui.BtnInstall.Add_Click({
+  Show-Question 'Install Raw Accel?' "This downloads the official version (about 1.5 MB) from GitHub and checks that it is genuine.`n`nThen the Raw Accel installer opens in its own small window:`n1. Click Yes when Windows asks.`n2. When it says it is finished, press any key in that window.`n`nYou need to restart the PC once. Some games or tournaments may not allow mouse acceleration." @(@{ Text = 'Install'; Action = { Install-FromApp } }, @{ Text = 'Cancel'; Action = $null }) })
+$Ui.BtnRestart.Add_Click({ Show-RestartQuestion 'Restart the PC now?' })
 $Ui.BtnEditApps.Add_Click({ Start-Process notepad.exe -ArgumentList "`"$ConfigFile`"" })
 foreach ($k in $SettingNames.Keys) { $Ui[$k].Add_Click({ Save-Setting $this.Name }) }
 $Ui.BtnPreview.Add_Click({
   $skip = @(Get-SkippedApp | ForEach-Object { $_ -replace '["|]', '' }) -join '|'
   Start-Engine "-Action Start -DryRun -SkipApps `"$skip`"" { param($l) $Ui.NavHome.IsChecked = $true; Show-Result 'Preview: nothing was changed' $l; $Ui.PageHome.ScrollToEnd() } })
 $Ui.BtnShortcut.Add_Click({ Show-Tool (New-Shortcut) })
-$Ui.BtnRawUpdate.Add_Click({ Open-Console '-Action UpdateRawAccel' }); $Ui.BtnText.Add_Click({ Open-Console '-Action Menu' })
+$Ui.BtnRawUpdate.Add_Click({ Find-Update }); $Ui.BtnText.Add_Click({ Open-Console '-Action Menu' })
 $Ui.BtnGitHub.Add_Click({ Start-Process 'https://github.com/AyonO1/Universal-Game-Mode' })
 $Window.Add_Activated({ if (-not $script:job) { if ($Ui.NavApps.IsChecked) { Update-AppPage } elseif ($Ui.NavMouse.IsChecked) { Update-MousePage } elseif ($Ui.NavHome.IsChecked) { Update-Status } } })
 $Window.Add_StateChanged({ if ($Window.WindowState -eq 'Minimized') { $ramTimer.Stop() } else { $ramTimer.Start() } })

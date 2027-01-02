@@ -20,7 +20,7 @@
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('Load','Menu','Start','Restore','Status','SetupRawAccel','UpdateRawAccel','PauseAgain','PauseServices','ResumeServices')][string]$Action = 'Start',
+  [ValidateSet('Load','Menu','Start','Restore','Status','SetupRawAccel','UpdateRawAccel','InstallRawAccel','PauseAgain','PauseServices','ResumeServices')][string]$Action = 'Start',
   [string]$ConfigFile = '',   # default: config.json next to this script
   [string]$StateFile  = '',   # default: %LOCALAPPDATA%\UniversalGameMode\state.json
   [string]$Services   = '',   # internal: used by the elevated copy of this script
@@ -29,11 +29,12 @@ param(
   # These four answer the SetupRawAccel questions, so the app window can use a form instead.
   [ValidateSet('','existing','profile','off')][string]$RawAccelChoice = '',
   [double]$Dpi = 0, [int]$GameNumber = 0, [double]$Sensitivity = 0, [double]$TurnCm = 0,
+  [switch]$Now,               # with UpdateRawAccel -Yes: you already agreed to this version, so do not wait a week
   [switch]$DryRun,            # show what would happen, change nothing
   [switch]$Yes                # do not ask before closing apps (Start) or updating (UpdateRawAccel)
 )
 
-$Version = '0.9.9'
+$Version = '0.10.0'
 
 # Set here, not in param(): Windows PowerShell 5.1 leaves $PSScriptRoot empty there.
 if (-not $ConfigFile) { $ConfigFile = Join-Path $PSScriptRoot 'config.json' }
@@ -200,8 +201,8 @@ function Test-RawAccelCustom($Settings) {
 function Invoke-RawAccelSetup {
   $folder = Find-RawAccelFolder
   if (-not $folder -or -not (Test-RawAccelDriver)) {
-    if ($folder) { Say "The Raw Accel program is in $folder, but its driver is not installed." Yellow; Say 'Run installer.exe there, restart the PC, then run this setup again.'; return }
     if ($RawAccelChoice) { throw 'Raw Accel is not installed' }
+    if ($folder) { Say "The Raw Accel program is in $folder, but its driver is not installed." Yellow }
     $folder = Install-RawAccel
     if (-not $folder) { return }
   }
@@ -389,20 +390,29 @@ function New-RawAccelSettings([string]$Folder) {
 }
 
 # For people without Raw Accel. Asks first. Returns the folder, or nothing if it was not installed.
-function Install-RawAccel {
-  Say ''; Say 'Raw Accel was not found on this PC.' Cyan
+function Install-RawAccel([switch]$NoQuestion) {
+  if (-not $NoQuestion) {
+  Say ''; Say 'Raw Accel is not installed on this PC.' Cyan
   Say '  It is a free mouse acceleration driver by other developers. It makes slow aim slower and fast flicks faster.'
   Say '  Game Mode works fine without it. If you are happy with your aim, you can say no.'
   Say '  It needs a restart, and some games or tournaments may not allow mouse acceleration.'
+  }
   if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { Say '  This PC is not supported by Raw Accel.' Yellow; return }
-  if ((Read-Host '  Download and install the official Raw Accel now? (Y/N)') -notmatch '^\s*y') { Say '  Not installed.'; return }
+  if (-not $NoQuestion -and (Read-Host '  Download and install the official Raw Accel now? (Y/N)') -notmatch '^\s*y') { Say '  Not installed.'; return }
   $work = Join-Path (Split-Path -Parent $StateFile) ('rawaccel-download-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-  $created = $false
+  $created = $false; $aside = ''
   try {
+    Say '  Downloading the official version from GitHub...'
     try { $release = Get-RawAccelRelease } catch { throw 'GitHub could not be reached or is busy. Try again in an hour' }
     $new = Get-RawAccelFiles $release $work
     Say '  Downloaded and checked.' Green
-    if (Test-Path -LiteralPath $RawAccelHome) { throw "this folder already exists: $RawAccelHome" }
+    if (Test-Path -LiteralPath $RawAccelHome) {
+      # Raw Accel's uninstaller leaves its folder behind. Keep that folder under another name.
+      if (-not (Test-Path -LiteralPath (Join-Path $RawAccelHome 'rawaccel.exe'))) { throw "this folder already exists: $RawAccelHome" }
+      $old = "$RawAccelHome-old-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+      try { Move-Item -LiteralPath $RawAccelHome -Destination $old -ErrorAction Stop } catch { throw "an older copy is in use. Close Raw Accel and try again. Folder: $RawAccelHome" }
+      $aside = $old
+    }
     New-Item -ItemType Directory -Path $RawAccelHome -Force -ErrorAction Stop | Out-Null; $created = $true
     Get-ChildItem -LiteralPath $new -Force | Copy-Item -Destination $RawAccelHome -Recurse -Force -ErrorAction Stop
     if (-not (Test-Path -LiteralPath (Join-Path $RawAccelHome 'settings.json')) -and -not (New-RawAccelSettings $RawAccelHome)) {
@@ -414,11 +424,13 @@ function Install-RawAccel {
     }
     Save-RawAccelUpdate $RawAccelHome $release.tag_name ''
     Say "  Raw Accel is installed in: $RawAccelHome" Green
+    if ($aside) { Say "  Your older copy was kept in: $aside" }
     Say '  To remove it later, run uninstaller.exe in that folder and restart.'
     $RawAccelHome
   } catch {
     Say "  Raw Accel was not installed: $($_.Exception.Message)." Red
     if ($created) { Remove-Item -LiteralPath $RawAccelHome -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($aside) { try { Move-Item -LiteralPath $aside -Destination $RawAccelHome -ErrorAction Stop } catch { Say "  Your older copy is in: $aside" Yellow } }
   } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
   }
@@ -442,7 +454,7 @@ function Invoke-RawAccelUpdate([string]$Folder, [switch]$Manual, [switch]$NoQues
   Say "  What is new: https://github.com/RawAccelOfficial/rawaccel/releases"
   if ($DryRun) { Say '  Would offer to update it.' Yellow; return }
   # Without a question, wait a week so a faulty release is noticed first.
-  if ($NoQuestion -and ([datetime]$release.published_at).ToUniversalTime() -gt [datetime]::UtcNow.AddDays(-7)) { Say '  It is less than 7 days old, so it will be installed later.' Yellow; return }
+  if ($NoQuestion -and -not $Now -and ([datetime]$release.published_at).ToUniversalTime() -gt [datetime]::UtcNow.AddDays(-7)) { Say '  It is less than 7 days old, so it will be installed later.' Yellow; return }
   if (-not $NoQuestion -and (Read-Host '  Update it now? Do not do this just before a match. (Y/N)') -notmatch '^\s*y') {
     Save-RawAccelUpdate $Folder "$($saved.installed)" $release.tag_name
     Say '  Skipped. Choose "Check for Raw Accel updates" in the menu if you change your mind.'; return
@@ -642,6 +654,12 @@ if ($Action -eq 'SetupRawAccel' -and $RawAccelChoice -eq 'off') {
 }
 if ($Action -eq 'SetupRawAccel') {
   try { Invoke-RawAccelSetup; exit 0 } catch { Say "Setup stopped: $($_.Exception.Message)" Red; Say 'Nothing was changed.'; exit 1 }
+}
+
+# ==================== RAW ACCEL INSTALL ====================
+if ($Action -eq 'InstallRawAccel') {
+  if ((Test-RawAccelDriver) -and (Find-RawAccelFolder)) { Say 'Raw Accel is already installed.' Green; exit 0 }
+  if (Install-RawAccel -NoQuestion:$Yes) { exit 0 } else { exit 1 }
 }
 
 # ==================== RAW ACCEL UPDATE ====================
