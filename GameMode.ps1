@@ -2,7 +2,8 @@
 .SYNOPSIS
   Universal Game Mode - a small, reversible "before gaming" script for Windows 10 and 11.
 .DESCRIPTION
-  Menu    : what "Game Mode.cmd" opens. Shows if Game Mode is on and offers the actions below.
+  Menu    : the text version of the app. Shows if Game Mode is on and offers the actions below.
+  Load    : only loads the functions. The app window (GameMode.UI.ps1) uses this.
   Start   : closes background apps you list, switches to the High performance power plan and
             pauses a few background services. What it changed is saved first.
   Restore : puts back the power plan and the services that Start changed.
@@ -19,14 +20,20 @@
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('Menu','Start','Restore','Status','SetupRawAccel','UpdateRawAccel','PauseAgain','PauseServices','ResumeServices')][string]$Action = 'Start',
+  [ValidateSet('Load','Menu','Start','Restore','Status','SetupRawAccel','UpdateRawAccel','PauseAgain','PauseServices','ResumeServices')][string]$Action = 'Start',
   [string]$ConfigFile = '',   # default: config.json next to this script
   [string]$StateFile  = '',   # default: %LOCALAPPDATA%\UniversalGameMode\state.json
   [string]$Services   = '',   # internal: used by the elevated copy of this script
   [string]$RawAccelPath = '',   # only for UpdateRawAccel: the folder that holds rawaccel.exe
+  [string]$SkipApps   = '',   # apps from config.json to leave open, separated by |
+  # These four answer the SetupRawAccel questions, so the app window can use a form instead.
+  [ValidateSet('','existing','profile','off')][string]$RawAccelChoice = '',
+  [double]$Dpi = 0, [int]$GameNumber = 0, [double]$Sensitivity = 0, [double]$TurnCm = 0,
   [switch]$DryRun,            # show what would happen, change nothing
   [switch]$Yes                # do not ask before closing apps (Start) or updating (UpdateRawAccel)
 )
+
+$Version = '0.9.9'
 
 # Set here, not in param(): Windows PowerShell 5.1 leaves $PSScriptRoot empty there.
 if (-not $ConfigFile) { $ConfigFile = Join-Path $PSScriptRoot 'config.json' }
@@ -139,6 +146,9 @@ $Games = @(
   [pscustomobject]@{ Name = 'Call of Duty';      Yaw = 0.0066;     TypicalCm = 40; Example = '5' }
 )
 
+# Mouse movement in cm for a full 360 turn
+function Get-TurnCm([double]$Dpi, [double]$Sens, [double]$Yaw) { 360 / ($Yaw * $Sens * $Dpi) * 2.54 }
+
 function Limit([double]$Value, [double]$Min, [double]$Max) { [math]::Min($Max, [math]::Max($Min, $Value)) }
 
 # Works out the whole curve from how far the mouse moves for a full turn. Smooth, so a small change in
@@ -191,6 +201,7 @@ function Invoke-RawAccelSetup {
   $folder = Find-RawAccelFolder
   if (-not $folder -or -not (Test-RawAccelDriver)) {
     if ($folder) { Say "The Raw Accel program is in $folder, but its driver is not installed." Yellow; Say 'Run installer.exe there, restart the PC, then run this setup again.'; return }
+    if ($RawAccelChoice) { throw 'Raw Accel is not installed' }
     $folder = Install-RawAccel
     if (-not $folder) { return }
   }
@@ -209,6 +220,7 @@ function Invoke-RawAccelSetup {
 
   $choice = 2
   if ($special) { Say 'You use several Raw Accel profiles or devices, so your own settings will be used unchanged.' Yellow; $choice = 1 }
+  elseif ($RawAccelChoice) { $choice = if ($RawAccelChoice -eq 'existing') { 1 } else { 2 } }
   elseif ($custom) {
     Say ''; Say 'You already have your own Raw Accel settings.'
     Say '  1 = keep using them (recommended if your aim feels good)'
@@ -223,7 +235,20 @@ function Invoke-RawAccelSetup {
 
   Say ''
   for ($ask = 0; ; $ask++) {
-    if ($ask -ge 3) { throw 'The numbers still looked unusual. Check your DPI and sensitivity, then run setup again.' }
+    if ($RawAccelChoice) {
+      if ($Dpi -lt 100 -or $Dpi -gt 32000) { throw 'The mouse DPI must be from 100 to 32000' }
+      $dpi = $Dpi
+      if ($GameNumber -ge 1 -and $GameNumber -le $Games.Count) {
+        if ($Sensitivity -lt 0.001 -or $Sensitivity -gt 100) { throw 'The sensitivity must be from 0.001 to 100' }
+        $game = $Games[$GameNumber - 1].Name; $typical = $Games[$GameNumber - 1].TypicalCm; $sens = $Sensitivity
+        $cm = Get-TurnCm $dpi $sens $Games[$GameNumber - 1].Yaw
+      } else {
+        if ($TurnCm -lt 3 -or $TurnCm -gt 300) { throw 'The turn distance must be from 3 to 300 cm' }
+        $game = 'another game'; $typical = 40; $sens = 0; $cm = $TurnCm
+      }
+      break
+    }
+    if ($ask -ge 3) { throw'The numbers still looked unusual. Check your DPI and sensitivity, then run setup again.' }
     $dpi = Read-Number 'Your mouse DPI (for example 800)' 100 32000
     for ($i = 0; $i -lt $Games.Count; $i++) { Say ('  {0} = {1}' -f ($i + 1), $Games[$i].Name) }
     $other = $Games.Count + 1; Say "  $other = another game"
@@ -232,7 +257,7 @@ function Invoke-RawAccelSetup {
     else {
       $game = $Games[$number - 1].Name; $typical = $Games[$number - 1].TypicalCm
       $sens = Read-Number "Your $game sensitivity (for example $($Games[$number - 1].Example))" 0.001 100
-      $cm = 360 / ($Games[$number - 1].Yaw * $sens * $dpi) * 2.54
+      $cm = Get-TurnCm $dpi $sens $Games[$number - 1].Yaw
     }
     if ($cm -ge 5 -and $cm -le 150) { break }
     Say ('  That means {0:N1} cm of mouse movement for a full turn, which is very unusual. Was there a typing mistake?' -f $cm) Yellow
@@ -536,7 +561,9 @@ function New-GameModeShortcut {
   try {
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($ShortcutFile)
     $link.TargetPath = $target; $link.WorkingDirectory = $PSScriptRoot; $link.Description = 'Turn Universal Game Mode on or off'
-    $link.IconLocation = "$env:SystemRoot\System32\main.cpl,0"
+    $link.WindowStyle = 7   # the small launcher window starts minimized
+    $icon = Join-Path $PSScriptRoot 'assets\icon.ico'
+    $link.IconLocation = if (Test-Path -LiteralPath $icon) { "$icon,0" } else { "$env:SystemRoot\System32\main.cpl,0" }
     $link.Save()
     # Read it back: Windows cannot store every folder name this way.
     if ((New-Object -ComObject WScript.Shell).CreateShortcut($ShortcutFile).TargetPath -ne $target) { throw 'this folder name is not supported' }
@@ -599,6 +626,7 @@ function Show-Menu {
   }
 }
 
+if ($Action -eq 'Load') { return }
 if ($Action -eq 'Menu') { Show-Menu; exit 0 }
 
 try { $state = Get-CurrentState }
@@ -608,6 +636,10 @@ Say ''
 Say '=========== UNIVERSAL GAME MODE ===========' Cyan
 
 # ==================== RAW ACCEL SETUP ====================
+if ($Action -eq 'SetupRawAccel' -and $RawAccelChoice -eq 'off') {
+  Save-RawAccelSetup @{ enabled = $false }
+  Say 'Mouse settings are off. Your own Raw Accel settings were not changed.' Green; exit 0
+}
 if ($Action -eq 'SetupRawAccel') {
   try { Invoke-RawAccelSetup; exit 0 } catch { Say "Setup stopped: $($_.Exception.Message)" Red; Say 'Nothing was changed.'; exit 1 }
 }
@@ -731,7 +763,9 @@ if (-not $DryRun -and -not $Yes -and -not (Test-Path -LiteralPath $RawAccelSetup
 Say ''; Say '[1/4] Background apps' Cyan
 $protected = @(Get-AncestorName) + @('explorer','dwm','csrss','smss','wininit','winlogon','services','fontdrvhost','sihost','MsMpEng','lsass','svchost','System','audiodg','vgc','vgtray')
 $found = @()
+$skip = @($SkipApps -split '\|' | Where-Object { $_ })
 foreach ($app in @($config.apps)) {
+  if ($skip -contains ("$($app.name)" -replace '["|]', '')) { continue }
   $names = @($app.processes | ForEach-Object { "$_" -replace '\.exe$', '' } | Where-Object { $_ -and $_ -notmatch '[*?\[\]]' -and $protected -notcontains $_ })
   if (-not $names.Count) { continue }
   $processes = @(Get-AppProcess $names)

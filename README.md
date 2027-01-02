@@ -1,24 +1,33 @@
-# Universal Game Mode
+<p align="center"><img src="assets/logo.png" width="96" alt=""></p>
+<h1 align="center">Universal Game Mode</h1>
+<p align="center">One button before you play. One button after.</p>
+<p align="center"><a href="https://github.com/AyonO1/Universal-Game-Mode/releases"><b>Download</b></a></p>
 
-A small "before gaming" script for Windows 10 and 11. It closes background apps, switches to the High performance power plan and pauses a few background services. When you finish playing, it puts the plan and services back.
+![The Home page with Game Mode on](assets/screenshot-home.png)
 
-It is plain PowerShell, with nothing to install and nothing running in the background.
+A free app for Windows 10 and 11. It closes the background apps you choose, switches to the High performance power plan and pauses a few background services. When you finish playing, it puts the plan and services back.
 
-> **v0.9.8 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
+- **Nothing to install.** Extract the ZIP and open it.
+- **Nothing running while you play.** You can close the window after turning it on.
+- **You stay in control.** It shows which apps it will close and asks first.
+- **Open source.** No account, no ads and no tracking.
+
+> **v0.9.9 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
 
 ## How to use
 
-1. Click **Code > Download ZIP** and extract it.
+1. Open [Releases](https://github.com/AyonO1/Universal-Game-Mode/releases), download **Source code (zip)** from the newest version and extract it.
 2. Open **`Game Mode.cmd`**. The first time, it offers to put a shortcut on your desktop.
-3. **Before you play:** save your work, open it and press **Enter** to turn Game Mode on.
-4. **After you play:** open it again and press **Enter** to turn it off.
+3. **Before you play:** save your work and press the big button.
+4. **After you play:** open it again and press the button once more.
 
-The menu always shows whether Game Mode is on or off. Choose **3** first if you want to see what it would do without changing anything.
+To see what it would do without changing anything, choose **Settings > Preview changes**.
 
 Windows asks for administrator permission only to pause or start services. If you click No, the rest still works.
 
-SmartScreen may warn you because the files came from the internet. Read the script before you run it. It is one file: `GameMode.ps1`.
+SmartScreen may warn you because the files came from the internet and are not signed. You can read the code before you run it: `GameMode.ps1` makes the changes to your PC, and `GameMode.UI.ps1` is the window.
 
+Prefer text? Use **Settings > Open text version**, or run `"Game Mode.cmd" text`.
 ## What it changes
 
 | Step | Turn on | Turn off |
@@ -30,9 +39,9 @@ SmartScreen may warn you because the files came from the internet. Read the scri
 
 It does not touch games, anti-cheat software, Windows Defender or the registry. The optional Raw Accel step can install, update and load settings into the Raw Accel mouse driver. It installs nothing unless you say yes.
 
-Restarting the PC also ends Game Mode, because paused services return to their normal startup behaviour. Only the power plan stays on High performance. If that is left over, the menu still says ON, and turning it off puts your old plan back.
+Restarting the PC also ends Game Mode, because paused services return to their normal startup behaviour. Only the power plan stays on High performance. If that is left over, the app still says it is on, and turning it off puts your old plan back.
 
-Windows can start a paused service again by itself, for example when you use search. Game Mode does not stay running to block this, but the menu shows it and lets you pause the service again.
+Windows can start a paused service again by itself, for example when you use search. Game Mode does not stay running to block this, but the app shows it when you open it and lets you pause the service again.
 
 ## Will it give me more FPS?
 
@@ -40,7 +49,7 @@ It depends on your PC. It can help when background apps are using a lot of CPU, 
 
 ## Settings
 
-Edit `config.json` in Notepad.
+Use the **Apps to close** and **Settings** pages for the common choices. For everything else, edit `config.json` in Notepad.
 
 | Setting | Meaning |
 |---|---|
@@ -65,12 +74,14 @@ In JSON, write `\\` for each `\` in a path, for example `"C:\\Games\\game.exe"`.
 
 ## Raw Accel (optional)
 
-[Raw Accel](https://github.com/RawAccelOfficial/rawaccel) is a separate mouse acceleration driver by other developers. Game Mode works without it. If you do not want mouse acceleration, say no and skip this section.
+[Raw Accel](https://github.com/RawAccelOfficial/rawaccel) is a separate mouse acceleration driver by other developers. Game Mode works without it. If you do not want mouse acceleration, skip this section.
 
-Open `Game Mode.cmd` and choose **2**. It also offers this the first time you turn Game Mode on.
+Open the **Mouse** page.
+
+![The Mouse page](assets/screenshot-mouse.png)
 
 - **Already have Raw Accel 1.7 or newer?** Setup looks for it on your PC.
-- **Do not have it?** Setup can download the official version from GitHub and run its installer. Click Yes when Windows asks, press a key when the installer finishes, and restart the PC once. It goes in `%LOCALAPPDATA%\Programs\RawAccel`. To remove it, run `uninstaller.exe` there and restart.
+- **Do not have it?** Press **Install Raw Accel**. A separate window downloads the official version from GitHub and runs its installer. Click Yes when Windows asks, press a key when the installer finishes, and restart the PC once. It goes in `%LOCALAPPDATA%\Programs\RawAccel`. To remove it, run `uninstaller.exe` there and restart.
 
 Then it asks for:
 
@@ -106,7 +117,7 @@ Everything else is worked out for you. It calculates how far you move the mouse 
 
 ### Raw Accel updates
 
-If you set up Raw Accel, turning Game Mode off also checks the official Raw Accel page on GitHub for a newer version. You can also choose **4** in the menu at any time. It asks before it updates anything, and if you say no it does not ask again for that version.
+If you set up Raw Accel, turning Game Mode off also checks the official Raw Accel page on GitHub for a newer version. You can also use **Settings > Update Raw Accel** at any time. It asks before it updates anything, and if you say no it does not ask again for that version.
 
 If you agree, it:
 
