@@ -13,7 +13,10 @@
   UpdateRawAccel : optional. Checks the official Raw Accel page for a newer version and installs it
             after you agree. Restore does the same check if Raw Accel is set up.
   PauseAgain : pauses services again that Windows started while Game Mode was on.
-  It does not touch games, anti-cheat, Windows Defender or the registry. The only driver it can
+  While Game Mode is on, Windows Search and the Print Spooler (if you pause them) are also set to
+  Disabled, so nothing can start them again. Restore sets them back. If the PC restarts first, a
+  one-time Windows task named "UniversalGameMode restore services" does it and removes itself.
+  It does not touch games, anti-cheat or Windows Defender. The only driver it can
   install or update is Raw Accel, only if you say yes, with Raw Accel's own installer.
 .EXAMPLE
   .\GameMode.ps1 -Action Start -DryRun
@@ -34,7 +37,7 @@ param(
   [switch]$Yes                # do not ask before closing apps (Start) or updating (UpdateRawAccel)
 )
 
-$Version = '0.10.0'
+$Version = '0.11.0'
 
 # Set here, not in param(): Windows PowerShell 5.1 leaves $PSScriptRoot empty there.
 if (-not $ConfigFile) { $ConfigFile = Join-Path $PSScriptRoot 'config.json' }
@@ -52,20 +55,82 @@ $AllowedServices = [ordered]@{
   UsoSvc   = 'Update Orchestrator'
 }
 
+# Only these are also blocked from starting again. Windows protects or repairs the other ones.
+$BlockableServices = @('WSearch', 'Spooler')
+$SafetyTask = 'UniversalGameMode restore services'
+$ScExe = Join-Path $env:SystemRoot 'System32\sc.exe'
+
+# The startup type in the words sc.exe uses, or nothing if it is disabled or unknown.
+function Get-StartMode([string]$Name) {
+  $key = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -ErrorAction SilentlyContinue
+  switch ($key.Start) { 2 { if ($key.DelayedAutostart -eq 1) { 'delayed-auto' } else { 'auto' } } 3 { 'demand' } }
+}
+
+# Puts blocked services back at the next start or sign-in, even if this folder was deleted. It runs only
+# Windows' own sc.exe with fixed commands, then deletes itself. Returns $true if the task is in place.
+function Register-SafetyTask([string]$Name, [string]$Mode) {
+  try {
+    $commands = @((Get-ScheduledTask -TaskName $SafetyTask -ErrorAction SilentlyContinue).Actions | Where-Object { $_.Execute -eq $ScExe } | ForEach-Object Arguments)
+    $commands = @($commands | Where-Object { $_ -and $_ -notmatch "^(config|start) $Name( |$)" }) + "config $Name start= $Mode" + "start $Name"
+    $actions = @($commands | ForEach-Object { New-ScheduledTaskAction -Execute $ScExe -Argument $_ })
+    $actions += New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\schtasks.exe') -Argument "/delete /tn `"$SafetyTask`" /f"
+    $options = @{
+      TaskName = $SafetyTask; Action = $actions; Force = $true; ErrorAction = 'Stop'
+      Trigger = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn))   # sign-in covers Fast Startup
+      Principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+      Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+      Description = 'Universal Game Mode: puts paused services back if the PC restarts before Game Mode is turned off.'
+    }
+    [void](Register-ScheduledTask @options)
+    [bool](Get-ScheduledTask -TaskName $SafetyTask -ErrorAction Stop)
+  } catch { Say "  $($_.Exception.Message)" Yellow; $false }
+}
+
 function Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text -ForegroundColor $Color }
 
-# ---------- elevated part: only stops or starts allowed services, then exits ----------
+# ---------- elevated part: only changes allowed services, then exits ----------
+# Each item is a service name. "name=block" also keeps it from starting again. "name=auto" and so on
+# is the startup type to put back.
 if ($Action -eq 'PauseServices' -or $Action -eq 'ResumeServices') {
-  foreach ($name in ($Services -split ',')) {
+  foreach ($item in ($Services -split ',')) {
+    $name, $mode = $item -split '=', 2
     if (-not $AllowedServices.Contains($name)) { continue }
     try {
-      if ($Action -eq 'PauseServices') { Stop-Service -Name $name -ErrorAction Stop }
-      else { Start-Service -Name $name -ErrorAction Stop }
+      if ($Action -eq 'PauseServices') {
+        $old = if ($mode -eq 'block' -and $BlockableServices -contains $name) { Get-StartMode $name }
+        # The safety task comes first. Without it, the service is only stopped.
+        $blocked = $old -and (Register-SafetyTask $name $old)
+        if ($blocked) { & $ScExe config $name start= disabled | Out-Null }
+        try { Stop-Service -Name $name -Force:($name -eq 'Spooler') -ErrorAction Stop }
+        catch { if ($blocked) { & $ScExe config $name start= $old | Out-Null }; throw }
+      } else {
+        if ($BlockableServices -contains $name -and @('auto', 'delayed-auto', 'demand') -contains $mode -and -not (Get-StartMode $name)) { & $ScExe config $name start= $mode | Out-Null }
+        Start-Service -Name $name -ErrorAction Stop
+      }
     } catch { Say "  $name : $($_.Exception.Message)" Yellow }
+  }
+  # The task is not needed once none of its services is blocked.
+  $task = Get-ScheduledTask -TaskName $SafetyTask -ErrorAction SilentlyContinue
+  if ($task) {
+    $left = @($task.Actions | ForEach-Object { if ("$($_.Arguments)" -match '^config (\w+) ') { $Matches[1] } } | Where-Object { -not (Get-StartMode $_) })
+    if (-not $left.Count) { Unregister-ScheduledTask -TaskName $SafetyTask -Confirm:$false -ErrorAction SilentlyContinue }
   }
   exit 0
 }
 
+function Test-Blocked([string]$Name) { (Get-Service -Name $Name -ErrorAction SilentlyContinue).StartType -eq 'Disabled' }
+
+# Stops the services and blocks the ones that can be blocked. $script:blocked remembers their startup types.
+function Invoke-Pause([string[]]$Names, [bool]$Keep) {
+  $items = @($Names | ForEach-Object { if ($Keep -and $BlockableServices -contains $_) { "$_=block" } else { $_ } })
+  [void](Invoke-ServiceAction 'PauseServices' $items)
+  $script:blocked = @($script:blocked | Where-Object { $_ -and (Test-Blocked ($_ -split '=')[0]) })
+}
+# The startup types to remember, written down before anything changes.
+function Add-BlockedMode([string[]]$Names, [bool]$Keep) {
+  if (-not $Keep) { return }
+  foreach ($n in $Names) { $mode = if ($BlockableServices -contains $n) { Get-StartMode $n }; if ($mode) { $script:blocked = @($script:blocked | Where-Object { $_ -and $_ -notlike "$n=*" }) + "$n=$mode" } }
+}
 function Get-RunningService([string[]]$Names) {
   @($Names | Where-Object { $_ } | Where-Object { (Get-Service -Name $_ -ErrorAction SilentlyContinue).Status -eq 'Running' })
 }
@@ -77,7 +142,7 @@ function Test-Admin {
 
 function Invoke-ServiceAction([string]$Mode, [string[]]$Names) {
   $exe = (Get-Process -Id $PID).Path
-  $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Action $Mode -Services $($Names -join ',')"
+  $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Action $Mode -Services ""$($Names -join ',')"""
   $options = @{ FilePath = $exe; ArgumentList = $arguments; Wait = $true; WindowStyle = 'Hidden'; ErrorAction = 'Stop' }
   if (-not (Test-Admin)) { $options.Verb = 'RunAs'; Say '  Windows will ask for permission. Click Yes.' Yellow }
   try { Start-Process @options; return $true }
@@ -523,9 +588,10 @@ function Get-CurrentState {
   $plan = if ($saved.previousPowerPlan -and (Get-PowerPlan) -eq $HighPerformance) { $saved.previousPowerPlan } else { '' }
   $stopped = @($saved.pausedServices | Where-Object { $_ -and $AllowedServices.Contains($_) } | Where-Object {
     $service = Get-Service -Name $_ -ErrorAction SilentlyContinue
-    $service -and $service.Status -ne 'Running' -and $service.StartType -eq 'Automatic' })
+    $name = $_
+    $service -and (($service.Status -ne 'Running' -and $service.StartType -eq 'Automatic') -or ($service.StartType -eq 'Disabled' -and @($saved.blockedServices) -like "$name=*")) })
   if (-not $plan -and -not $stopped.Count) { return $null }
-  [pscustomobject]@{ startedAt = $saved.startedAt; previousPowerPlan = $plan; pausedServices = $stopped; rawAccelFolder = ''; restarted = $true }
+  [pscustomobject]@{ startedAt = $saved.startedAt; previousPowerPlan = $plan; pausedServices = $stopped; blockedServices = @($saved.blockedServices | Where-Object { $_ }); rawAccelFolder = ''; restarted = $true }
 }
 
 function Read-State {
@@ -536,7 +602,7 @@ function Read-State {
 function Save-State([string]$Plan, [string[]]$Paused, [string]$StartedAt) {
   $folder = Split-Path -Parent $StateFile
   if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null }
-  [pscustomobject]@{ startedAt = $StartedAt; bootTime = (Get-BootTime).ToString('o'); previousPowerPlan = $Plan; pausedServices = @($Paused | Where-Object { $_ }); rawAccelFolder = $script:rawAccelFolder } |
+  [pscustomobject]@{ startedAt = $StartedAt; bootTime = (Get-BootTime).ToString('o'); previousPowerPlan = $Plan; pausedServices = @($Paused | Where-Object { $_ }); blockedServices = @($script:blocked | Where-Object { $_ }); rawAccelFolder = $script:rawAccelFolder } |
     ConvertTo-Json | Set-Content -LiteralPath $StateFile -Encoding UTF8 -ErrorAction Stop
 }
 
@@ -642,7 +708,8 @@ if ($Action -eq 'Load') { return }
 if ($Action -eq 'Menu') { Show-Menu; exit 0 }
 
 try { $state = Get-CurrentState }
-catch { Say "The saved state file cannot be read: $StateFile" Red; Say 'Check it, or delete it and set your power plan by hand.'; exit 1 }
+catch { Say "The saved state file cannot be read: $StateFile" Red; Say 'Check it, or delete it and set your power plan by hand. Restarting the PC brings paused services back.'; exit 1 }
+$script:blocked = @($state.blockedServices | Where-Object { $_ })
 
 Say ''
 Say '=========== UNIVERSAL GAME MODE ===========' Cyan
@@ -674,7 +741,11 @@ if ($Action -eq 'PauseAgain') {
   $back = @(Get-RunningService @($state.pausedServices | Where-Object { $_ -and $AllowedServices.Contains($_) }))
   if (-not $back.Count) { Say 'Nothing to pause again.' Green; exit 0 }
   if ($DryRun) { Say "Would pause again: $($back -join ', ')" Yellow; exit 0 }
-  [void](Invoke-ServiceAction 'PauseServices' $back)
+  $keep = $true
+  try { $keep = (Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).keepServicesPaused -ne $false } catch { Write-Verbose $_ }
+  $script:rawAccelFolder = $state.rawAccelFolder
+  Add-BlockedMode $back $keep; Save-State "$($state.previousPowerPlan)" @($state.pausedServices) $state.startedAt
+  Invoke-Pause $back $keep; Save-State "$($state.previousPowerPlan)" @($state.pausedServices) $state.startedAt
   $running = @(Get-RunningService $back)
   foreach ($name in $back) { if ($running -contains $name) { Say "Still running: $($AllowedServices[$name])" Yellow } else { Say "Paused again: $($AllowedServices[$name])" Green } }
   exit 0
@@ -714,15 +785,16 @@ if ($Action -eq 'Restore') {
 
   $saved   = @($state.pausedServices | Where-Object { $_ -and $AllowedServices.Contains($_) })
   $running = @(Get-RunningService $saved)
-  $stopped = @($saved | Where-Object { $running -notcontains $_ })
-  $disabled = @($stopped | Where-Object { (Get-Service -Name $_ -ErrorAction SilentlyContinue).StartType -eq 'Disabled' })
+  $ours    = @($saved | Where-Object { (Test-Blocked $_) -and $script:blocked -like "$_=*" })   # blocked by Game Mode
+  $stopped = @($saved | Where-Object { $running -notcontains $_ -or $ours -contains $_ })
+  $disabled = @($stopped | Where-Object { $ours -notcontains $_ -and (Test-Blocked $_) })
   foreach ($s in $disabled) { Say "Service: $($AllowedServices[$s]) was disabled since, so it was left alone" Yellow }
   $stopped = @($stopped | Where-Object { $disabled -notcontains $_ })
   if ($stopped.Count) {
     if ($DryRun) { Say "Would start: $($stopped -join ', ')" Yellow }
     else {
-      [void](Invoke-ServiceAction 'ResumeServices' $stopped)
-      $running = @(Get-RunningService $stopped)
+      [void](Invoke-ServiceAction 'ResumeServices' @($stopped | ForEach-Object { if ($ours -contains $_) { @($script:blocked -like "$_=*")[0] } else { $_ } }))
+      $running = @(Get-RunningService $stopped | Where-Object { -not (Test-Blocked $_) })
       foreach ($s in $stopped) {
         if ($running -contains $s) { Say "Service: $($AllowedServices[$s]) is running again" Green }
         else { $servicesLeft += $s; Say "Service: $($AllowedServices[$s]) did not start" Red }
@@ -740,6 +812,7 @@ if ($Action -eq 'Restore') {
 
   if ($DryRun) { Say 'Dry run: nothing was changed.' Yellow; exit 0 }
   if ($planLeft -or $servicesLeft.Count -or $script:rawAccelFolder) {
+    $script:blocked = @($script:blocked | Where-Object { $servicesLeft -contains ($_ -split '=')[0] })
     Save-State $planLeft $servicesLeft $state.startedAt
     Say 'Not everything was restored. Turn it OFF again, or restart the PC to bring services back.' Yellow
     exit 1
@@ -846,13 +919,15 @@ $targets = @(Get-RunningService @($wanted | Where-Object { $AllowedServices.Cont
 if (-not $targets.Count) { Say '  Nothing to pause.' Green }
 elseif ($DryRun) { foreach ($s in $targets) { Say "  Would pause: $($AllowedServices[$s])" Yellow } }
 else {
+  $keep = $config.keepServicesPaused -ne $false
   # Saved before the change, so Restore still works if this window is closed halfway.
+  Add-BlockedMode $targets $keep
   Save-State $oldPlan @($paused + $targets | Select-Object -Unique) $startedAt
-  [void](Invoke-ServiceAction 'PauseServices' $targets)
+  Invoke-Pause $targets $keep
   $stillRunning = @(Get-RunningService $targets)
   foreach ($s in $targets) {
     if ($stillRunning -contains $s) { Say "  Still running: $($AllowedServices[$s])" Yellow }
-    else { $paused += $s; Say "  Paused: $($AllowedServices[$s])" Green }
+    else { $paused += $s; Say "  Paused: $($AllowedServices[$s])$(if (Test-Blocked $s) { ' (stays off until you turn Game Mode off)' })" Green }
   }
   $paused = @($paused | Select-Object -Unique)
   Save-State $oldPlan $paused $startedAt

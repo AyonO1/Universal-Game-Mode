@@ -146,6 +146,7 @@ $UiFile = Join-Path (Split-Path -Parent $StateFile) 'ui.json'   # remembers whic
         <TextBlock Style="{StaticResource H1}" Text="Settings" Margin="0,0,0,14"/>
         <Border Style="{StaticResource Card}"><StackPanel>
           <CheckBox x:Name="SetPlan" AutomationProperties.Name="High performance power plan"><TextBlock TextWrapping="Wrap" Margin="0,0,14,0">High performance power plan<LineBreak/><Run Foreground="#9AA7B5" FontSize="12.5">Skipped on battery. Your old plan comes back when you turn Game Mode off.</Run></TextBlock></CheckBox>
+          <CheckBox x:Name="SetKeep" Margin="0,16,0,0" AutomationProperties.Name="Keep Windows Search paused"><TextBlock TextWrapping="Wrap" Margin="0,0,14,0">Keep Windows Search paused<LineBreak/><Run Foreground="#9AA7B5" FontSize="12.5">Nothing can start it again while Game Mode is on. It comes back when you turn Game Mode off or restart.</Run></TextBlock></CheckBox>
           <CheckBox x:Name="SetUpdate" Margin="0,16,0,0" AutomationProperties.Name="Pause Windows Update"><TextBlock TextWrapping="Wrap" Margin="0,0,14,0">Pause Windows Update while gaming<LineBreak/><Run Foreground="#9AA7B5" FontSize="12.5">Skipped while an update is installing or waiting for a restart.</Run></TextBlock></CheckBox>
           <CheckBox x:Name="SetRaw" Margin="0,16,0,0" AutomationProperties.Name="Check for Raw Accel updates"><TextBlock TextWrapping="Wrap" Margin="0,0,14,0">Check for Raw Accel updates after playing<LineBreak/><Run Foreground="#9AA7B5" FontSize="12.5">Only if you use the mouse settings. Nothing installs without asking.</Run></TextBlock></CheckBox>
         </StackPanel></Border>
@@ -373,7 +374,7 @@ function Save-AppChoice {
   $folder = Split-Path -Parent $UiFile; if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
   [pscustomobject]@{ leaveOpen = $off } | ConvertTo-Json | Set-Content -LiteralPath $UiFile -Encoding UTF8
 }
-$SettingNames = @{ SetPlan = 'highPerformancePlan'; SetUpdate = 'pauseWindowsUpdate'; SetRaw = 'checkRawAccelUpdates' }
+$SettingNames = @{ SetPlan = 'highPerformancePlan'; SetKeep = 'keepServicesPaused'; SetUpdate = 'pauseWindowsUpdate'; SetRaw = 'checkRawAccelUpdates' }
 function Update-SettingsPage { try { $c = Get-ConfigFileData } catch { $c = $null }; foreach ($k in $SettingNames.Keys) { $v = $c.($SettingNames[$k]); $Ui[$k].IsEnabled = $v -is [bool]; $Ui[$k].IsChecked = $v -eq $true } }
 function Save-Setting([string]$Key) {
   # Only the one value is replaced, so your own layout of config.json stays.

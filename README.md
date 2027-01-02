@@ -12,7 +12,7 @@ A free app for Windows 10 and 11. It closes the background apps you choose, swit
 - **You stay in control.** It shows which apps it will close and asks first.
 - **Open source.** No account, no ads and no tracking.
 
-> **v0.10.0 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
+> **v0.11.0 beta:** tested on one Windows 10 PC so far. Not yet tested on Windows 11 or laptops.
 
 ## How to use
 
@@ -37,12 +37,19 @@ Prefer text? Use **Settings > Open text version**, or run `"Game Mode.cmd" text`
 | Services | Pauses Windows Search and Delivery Optimization | Starts the ones it paused |
 | Raw Accel (optional) | Applies your gaming profile | Applies your normal Raw Accel settings |
 
-It does not touch games, anti-cheat software, Windows Defender or the registry. The optional Raw Accel step can install, update and load settings into the Raw Accel mouse driver. It installs nothing unless you say yes.
+It does not touch games, anti-cheat software or Windows Defender. The optional Raw Accel step can install, update and load settings into the Raw Accel mouse driver. It installs nothing unless you say yes.
 
-Restarting the PC also ends Game Mode, because paused services return to their normal startup behaviour. Only the power plan stays on High performance. If that is left over, the app still says it is on, and turning it off puts your old plan back.
+### How services stay paused
 
-Windows can start a paused service again by itself, for example when you use search. Game Mode does not stay running to block this, but the app shows it when you open it and lets you pause the service again.
+Windows and other apps can start a stopped service again. To prevent this, Game Mode sets Windows Search to **Disabled** while it is on. It does the same for the Print Spooler if you added it. Turning Game Mode off sets the original startup type back and starts the service.
 
+If the PC restarts or loses power first, a one-time Windows task called `UniversalGameMode restore services` puts them back at the next start or sign-in, then deletes itself. It uses only Windows' own `sc.exe` and works even if you deleted this folder.
+
+While Game Mode is on, searching for files may be slower or incomplete. To stop services without blocking them, turn off **Settings > Keep Windows Search paused**.
+
+Delivery Optimization and the Windows Update services are only stopped, not blocked, so Windows can still start them. The app shows this when you open it and lets you pause them again.
+
+Restarting the PC also ends Game Mode. Only the power plan stays on High performance. If that is left over, the app still says it is on, and turning it off puts your old plan back.
 ## Will it give me more FPS?
 
 It depends on your PC. It can help when background apps are using a lot of CPU, RAM or internet. If your PC is already idle while you play, expect little or no difference. It cannot fix overheating or replace a hardware upgrade.
@@ -55,6 +62,7 @@ Use the **Apps to close** and **Settings** pages for the common choices. For eve
 |---|---|
 | `highPerformancePlan` | `true` or `false` |
 | `pauseServices` | Any of `WSearch`, `DoSvc`, `Spooler` (printing). Other names are ignored |
+| `keepServicesPaused` | `true` by default. Blocks Windows Search and the Print Spooler from starting again while Game Mode is on |
 | `pauseWindowsUpdate` | `false` by default. If `true`, it is still skipped while an update is installing or waiting for a restart |
 | `checkRawAccelUpdates` | `true` by default. Only used if you set up Raw Accel |
 | `launch` | Optional game to start afterwards: a program path or a link such as `steam://rungameid/730` |
